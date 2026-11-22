@@ -1,8 +1,11 @@
-EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 8 nov 2026 (sin ArUco)
-=====================================================================
+EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 17 nov 2026 (JAWS, flechas y acceso directo)
+========================================================================================
 
 Archivos (todos en la MISMA carpeta)
-  explorador_graficas_gui_qr.py  la aplicación (ejecutar este)
+  INSTALAR.bat                   instala todo y crea el acceso directo (Enter sobre él, una vez)
+  ABRIR_EXPLORADOR.pyw           abre el programa sin consola (lo usa el acceso directo)
+  instalar.py · aviso_sistema.py los usan los dos anteriores
+  explorador_graficas_gui_qr.py  la aplicación
   vision.py                      cámara, placa, QR con zoom, mano
   interaccion.py                 selección con la pinza y narración
   qr_celular.py                  F5: escanear el QR con el celular
@@ -10,6 +13,9 @@ Archivos (todos en la MISMA carpeta)
   generar_qr_placa.py            QR corto (solo el código) en SVG a tamaño real
   simular_vision.py              pruebas sin cámara (autodetección y QR simulados)
   probar_interaccion.py          pruebas automáticas de la selección (deben dar 20 de 20)
+  probar_luz.py                  pruebas de la luz automática con cámara simulada (72 de 72)
+  probar_accesibilidad.py        pruebas de flechas, Enter, JAWS y arranque (41 de 41)
+  PROBAR_VOZ.bat / probar_voz.py si no se oye nada: dice 4 frases por 4 caminos y deja diagnostico_voz.txt
   requirements.txt               dependencias
   datos_graficas/                copias locales de gráficas (funciona sin internet)
   modelos/hand_landmarker.task   modelo de la mano (si falta, se descarga solo)
@@ -18,15 +24,55 @@ Archivos (todos en la MISMA carpeta)
 Tu config_exploracion.json NO va en este paquete: copia el tuyo de la carpeta anterior
 (tiene tu calibración y el nombre de la cámara). Si no lo copias se crea uno nuevo.
 
-Instalar (una vez)
-  py -m pip install -r requirements.txt
+Instalar (una vez; necesita internet)
+  1. Python 3.12 o posterior, 64 bits, de python.org, marcando "Add python.exe to PATH".
+  2. En la carpeta del explorador, Enter sobre INSTALAR.bat. Dice en voz alta cada paso
+     (con JAWS si está abierto) y al final pregunta si abrirlo ya.
+  Crea el acceso directo «Explorador de gráficas»:
+     · en el escritorio, con la tecla rápida Control + Alt + G;
+     · en el menú Inicio: tecla Windows, escribir "explorador", Enter.
+
+Abrir (sin VSCode ni CMD)
+  Control + Alt + G desde cualquier lugar. O Enter sobre ABRIR_EXPLORADOR en su carpeta.
+  Si ya estaba abierto, lo trae al frente y lo dice. Lo que antes salía en la consola
+  queda en registro_explorador.txt (y el arranque anterior en registro_explorador_anterior.txt).
+  Si falta algo por instalar, lo dice en voz alta y en un aviso de Windows.
+  (Para depurar sigue funcionando: py explorador_graficas_gui_qr.py)
+
+Con JAWS
+  Si JAWS está abierto, todo lo que dice el programa lo dice JAWS, con tu voz y velocidad
+  de JAWS (no suenan dos voces). Si cierras JAWS, vuelve la voz propia del programa.
+  tkinter no deja que JAWS "vea" los botones, por eso el programa anuncia cada botón al
+  llegar a él, aunque la voz de la interfaz esté apagada con F9.
+  En config_exploracion.json: "lector_pantalla": "auto" (por defecto) | "jaws" | "propia";
+  "jaws_palabras_minuto": 260 (súbelo si tu JAWS habla rápido: el programa lo usa para
+  saber cuándo terminó una frase y no pisarla).
+
+Moverse
+  Flechas arriba/abajo (o izquierda/derecha): botón anterior / siguiente, en las dos
+  pestañas. Dice el nombre, si está disponible y la posición ("2 de 4").
+  Inicio / Fin: primer / último botón. Tab y Mayús+Tab también sirven.
+  Enter (también el del teclado numérico): activa el botón; si no está disponible, lo dice.
+  En el cuadro del enlace, izquierda/derecha mueven el cursor y arriba/abajo salen de él.
 
 Usar
-  py explorador_graficas_gui_qr.py
     F2 pegar enlace (o solo el código de la lámina, p. ej. 54D7E01D5C)
     F3 leer el QR con la cámara del módulo (zoom a la esquina de la placa)
     F5 leer el QR con el celular (página en la red local)
     F4 lista de botones · F1 instrucciones · F9 voz sí/no
+    En la pestaña Cámara: L luz automática sí/no (queda guardado)
+
+Luz automática (nuevo, activada por defecto)
+  En todo momento el programa mide la luz sobre la placa y:
+    · mueve la exposición de la cámara (entre "exposicion_min" -12 y "exposicion_max" -5):
+      la baja en un aula muy iluminada para que la placa no salga quemada y la sube en una
+      sala oscura, sin pasar del tope que mantiene los 30 fps (si la cámara pierde fps al
+      subirla, aprende su tope y vuelve atrás);
+    · corrige brillo y contraste de la imagen (la usan la mano, la placa, el QR y el video).
+  "exposicion" (p. ej. -6) es ahora solo el punto de partida, y la que se usa con L apagada.
+  Si ni así alcanza (sol directo, reflejo fuerte o casi a oscuras) lo dice con la voz.
+  En la consola, cada 10 s: "luz: exposición -9 · media 131 · quemado 0.0% · contraste x1.68".
+  Para comparar con la exposición fija:  py medir_metricas.py camara --placa ... --luz fija
 
 Si con F5 la página no carga en el celular
   1. Pulsa "Permitir en el firewall" y acepta el aviso de Windows (una sola vez).
@@ -38,5 +84,7 @@ Si con F5 la página no carga en el celular
 
 Comprobar
   py probar_interaccion.py          → 20 de 20 pruebas correctas
+  py probar_luz.py                  → 72 de 72 pruebas correctas (exposición y brillo con luz de casa, aula y sol)
+  py probar_accesibilidad.py        → 41 de 41 pruebas correctas (flechas, Enter, JAWS simulado, arranque)
   py simular_vision.py              → autodetección y QR simulados
   py medir_metricas.py fps          → fps reales de la cámara y qué configurar

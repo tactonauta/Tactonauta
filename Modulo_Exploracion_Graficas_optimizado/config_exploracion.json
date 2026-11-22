@@ -8,10 +8,10 @@
   "voltear": "auto",
   "voz": "",
   "hoja": [
-    134,
-    18,
-    357,
-    348
+    133,
+    26,
+    358,
+    342
   ],
   "velocidad_voz": 200,
   "voz_interfaz": true,
@@ -32,24 +32,24 @@
   "depurar_voz": true,
   "esquinas_placa_px": [
     [
-      137.43,
-      23.74
+      143.18,
+      32.96
     ],
     [
-      473.65,
-      18.45
+      472.27,
+      26.78
     ],
     [
-      490.31,
-      358.21
+      490.82,
+      366.18
     ],
     [
-      134.42,
-      365.14
+      133.91,
+      367.73
     ]
   ],
-  "registro_origen": "autodeteccion",
-  "registro_error_mm": 0.38,
+  "registro_origen": "clics",
+  "registro_error_mm": null,
   "registro_camara": "WN CAM-K211L",
   "registro_resolucion": [
     640,
@@ -122,7 +122,7 @@
     "esquina_recortada": "superior derecha",
     "recorte_mm": 10
   },
-  "qr_modulo_mm": 1.43,
+  "qr_modulo_mm": 1.03,
   "qr_px_por_modulo_min": 2.2,
   "qr_presupuesto_ms": 200,
   "celular_puerto": 8765,

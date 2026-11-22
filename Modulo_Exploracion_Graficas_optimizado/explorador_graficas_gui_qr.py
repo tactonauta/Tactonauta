@@ -62,22 +62,34 @@ Dependencias  (ver requirements.txt)
     pip install pygrabber        (opcional, Windows: elegir cámara por nombre)
     pip install pyzbar           (opcional: lectura de QR más robusta)
 
+Abrir sin consola, JAWS
+-----------------------
+    INSTALAR.bat (una vez, con internet) instala todo y crea el acceso directo
+    «Explorador de gráficas» en el escritorio (Control+Alt+G) y en el menú Inicio, que
+    abre ABRIR_EXPLORADOR.pyw sin consola. Lo que salía en la consola va a
+    registro_explorador.txt. Si se abre dos veces, la segunda trae al frente la primera.
+    Si JAWS está abierto, el programa habla a través de JAWS (su voz y su velocidad) en
+    lugar de con su voz propia ("lector_pantalla" en config_exploracion.json).
+
 Teclas (con la ventana en primer plano)
 ---------------------------------------
     F1  repetir instrucciones          F2  pegar enlace      F3  escanear QR
     F9  activar/desactivar la voz de la interfaz
     F4  leer los botones de la pestaña y decir cuál está seleccionado
-    ← → (pestaña Cámara) moverse entre los botones inferiores
+    Flechas ↑ ↓ ← →  moverse entre los botones (en las dos pestañas; se dice "3 de 6")
+    Inicio / Fin     primer / último botón · Enter (también el del teclado numérico) lo activa
+    Tab / Mayús+Tab  también recorren los botones
     Esc retrocede un nivel (cancela calibración → vuelve al inicio → en la
         bienvenida, dos veces seguidas cierra el programa)
     En la pestaña Cámara:  R repetir descripción · C calibrar la placa (4 esquinas)
                            A autodetectar la placa (y enderezar la imagen con el QR si se ve)
                            O cambiar la orientación de la imagen de la cámara
+                           L luz automática sí/no (exposición de la cámara + brillo/contraste)
                            + / -  agrandar / reducir el video
 
 Módulos
 -------
-    vision.py       cámara, QR, mano, registro (px ↔ mm de la placa) y dibujo (Persona A)
+    vision.py       cámara, QR, mano, registro (px ↔ mm de la placa), luz automática y dibujo (Persona A)
     interaccion.py  selección en mm, pinza, estabilidad, cruces y narración (Persona B)
     este archivo    datos, voz e interfaz; reexporta los nombres de vision.py e
                     interaccion.py que usa medir_metricas.py
@@ -114,7 +126,7 @@ from vision import (  # noqa: F401
     listar_camaras, ORIENTACIONES, GIROS, aplicar_orientacion, matriz_orientacion, cambio_orientacion,
     convertir_rect, orientacion_desde_qr, LectorQR, ErrorSeguimiento, ruta_modelo_mano,
     asegurar_modelo_mano, DetectorMano, preparar_modelo_en_segundo_plano, Captura, MotorVision,
-    fourcc_texto, fijar_formato, ZoomQR, PlantillaPlaca, RESOLUCIONES_QR,
+    fourcc_texto, fijar_formato, fijar_exposicion, AutoLuz, ZoomQR, PlantillaPlaca, RESOLUCIONES_QR,
     misma_proporcion, VERSION_MODO_QR,
 )
 # Selección con la pinza y narración, en mm (Persona B). Se reexportan para medir_metricas.py.
@@ -150,7 +162,9 @@ CONFIG_DEFECTO = {
     "voz": "",                         # parte del nombre de la voz a usar (p. ej. "Sabina"); vacío = una en español
     "hoja": [104, 6, 436, 306],        # x, y, ancho, alto de la hoja en el frame
     "velocidad_voz": 200,
-    "voz_interfaz": True,              # F9 la activa/desactiva
+    "voz_interfaz": True,
+    "lector_pantalla": "auto",         # auto: si JAWS está abierto, habla JAWS · jaws: siempre JAWS · propia
+    "jaws_palabras_minuto": 260,       # velocidad aproximada de JAWS (para saber cuándo terminó una frase)              # F9 la activa/desactiva
     "distancia_pinza": 35,             # px entre punta de medio e índice
     "radio_punto": 20,                 # px para "estar sobre" un punto
     "radio_linea": 15,                 # px para "estar sobre" un tramo
@@ -179,7 +193,18 @@ CONFIG_DEFECTO = {
     "mano_margen_recorte": 0.4,        # margen, en fracción del lado de la placa
     "mano_lado_max_px": 0,             # reducir la imagen para el modelo de la mano (0 = no)
     "fps_camara": 30,
-    "exposicion": None,                # None = automática; p. ej. -6 (DirectShow) fija ~1/64 s y evita bajar a 15 fps
+    "exposicion": None,                # exposición de partida (con la luz automática) o fija (sin ella):
+                                       # None = la del driver; p. ej. -6 (DirectShow) ≈ 1/64 s
+    # --- Luz automática (tecla L): exposición de la cámara + brillo/contraste, en todo momento ---
+    "autoajuste_luz": True,            # mide la placa en cada frame y corrige; L lo activa/desactiva
+    "luz_controla_camara": True,       # mover la exposición de la cámara (si no, solo brillo/contraste)
+    "exposicion_min": -12,             # límites de la exposición (DirectShow: 2^valor s; -12 ≈ 1/4000 s)
+    "exposicion_max": -5,              # -5 ≈ 1/32 s: lo más largo que cabe a 30 fps; si aun así bajan
+                                       # los fps, el programa aprende un tope menor y vuelve atrás
+    "luz_objetivo": 120,               # gris medio buscado en la placa (0-255)
+    "luz_correccion": 1.0,             # fuerza del brillo/contraste por software (0 = nada, 1 = todo)
+    "luz_ganancia_max": 2.2,           # cuánto puede estirar el contraste como máximo (más = más ruido)
+    "avisar_luz": True,                # decir si hay demasiada o muy poca luz para compensarla
     # --- Lectura del QR (F3) con zoom a la esquina de la placa ---
     "textos_cortos": True,
     "qr_url_base": "https://tactonauta.onrender.com/q/",   # un QR con SOLO el código (p. ej. 54D7E01D5C)
@@ -311,8 +336,102 @@ def _voces_onecore():
     return res
 
 
+class LectorJAWS:
+    """Habla a través de JAWS (su API COM "FreedomSci.JawsApi"), con la voz y la velocidad que
+    la persona ya tiene en JAWS: así no suenan dos voces a la vez (JAWS + la del programa).
+
+    Un hilo propio crea el objeto COM y le pasa las frases (decir() se llama desde varios
+    hilos). Si JAWS no acepta el objeto, lo que quedó pendiente se devuelve con 'al_fallar'
+    para que lo diga la voz propia: no se pierde ninguna frase."""
+
+    CLASE_VENTANA = "JFWUI2"                 # ventana oculta que JAWS tiene abierta mientras corre
+
+    @classmethod
+    def activo(cls):
+        if not sys.platform.startswith("win"):
+            return False
+        try:
+            import ctypes
+            return bool(ctypes.windll.user32.FindWindowW(cls.CLASE_VENTANA, None))
+        except Exception:
+            return False
+
+    def __init__(self, al_fallar=None):
+        self.cola = queue.Queue()
+        self.fallo = False
+        self.al_fallar = al_fallar
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def decir(self, texto, interrumpir=False):
+        self.cola.put(("decir", texto, bool(interrumpir)))
+
+    def callar(self):
+        self.cola.put(("callar", "", True))
+
+    def cerrar(self):
+        self.cola.put(None)
+
+    def _fallar(self, motivo):
+        self.fallo = True
+        print("Aviso: no pude hablar con JAWS (" + str(motivo) + "); uso la voz propia del programa.")
+        pendientes = []
+        while True:
+            try:
+                item = self.cola.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None and item[0] == "decir":
+                pendientes.append(item)
+        if self.al_fallar is not None:
+            for _a, texto, interrumpir in pendientes:
+                self.al_fallar(texto, interrumpir)
+
+    def _worker(self):
+        try:
+            import comtypes
+            import comtypes.client
+            comtypes.CoInitialize()
+            api = comtypes.client.CreateObject("FreedomSci.JawsApi", dynamic=True)
+        except Exception as e:
+            self._fallar(e)
+            return
+        print("Voz: hablo a través de JAWS.")
+        seguidos = 0
+        while True:
+            item = self.cola.get()
+            if item is None:
+                break
+            accion, texto, interrumpir = item
+            try:
+                if accion == "callar":
+                    api.StopSpeech()
+                else:
+                    ok = api.SayString(texto, interrumpir)
+                    if ok:
+                        seguidos = 0
+                    else:                          # JAWS no la aceptó: que no se pierda
+                        seguidos += 1
+                        if seguidos >= 2:          # dice que no a todo (¿demo vencida, voz apagada?)
+                            self._fallar("JAWS no acepta las frases")
+                        if self.al_fallar is not None:
+                            self.al_fallar(texto, interrumpir)
+                        if seguidos >= 2:
+                            return
+            except Exception as e:
+                self._fallar(e)
+                if accion == "decir" and self.al_fallar is not None:
+                    self.al_fallar(texto, interrumpir)
+                return
+
+
 class Voz:
-    """Síntesis de voz en segundo plano con pyttsx3.
+    """Síntesis de voz en segundo plano con pyttsx3, o con JAWS si está abierto.
+
+    - lector="auto" (por defecto): si JAWS está en marcha, todo lo que dice el programa lo
+      dice JAWS (con su voz y velocidad); si se cierra JAWS, vuelve a la voz propia. Se
+      comprueba cada pocos segundos. "jaws" lo intenta siempre; "propia" nunca.
+      Con JAWS no hay aviso de "terminé de hablar": 'hablando' se calcula con la longitud de
+      la frase y 'ppm_lector' (palabras por minuto de JAWS; súbelo si JAWS habla rápido).
 
     - decir(): encola texto sin bloquear.
     - detener(): corta el audio en curso y vacía la cola.
@@ -328,7 +447,7 @@ class Voz:
       'voz_lista'; 'voz_en_espanol' dice si se encontró una.
     """
 
-    def __init__(self, velocidad=200, depurar=True, voz_preferida=""):
+    def __init__(self, velocidad=200, depurar=True, voz_preferida="", lector="auto", ppm_lector=260):
         self.cola = queue.Queue()
         self.hablando = threading.Event()
         self._detener = threading.Event()
@@ -343,14 +462,69 @@ class Voz:
         self.voz_en_espanol = None
         self._origen_voz = "sapi"
         self._token_defecto = None
+        self.lector = str(lector or "auto").strip().lower()
+        self.ppm_lector = max(80.0, float(ppm_lector or 260))
+        self._jaws = None
+        self._jaws_visto = False
+        self._t_mirar_lector = -1e9
+        self._fin_lector = 0.0
+        self._reloj = None
+        self._cerrojo = threading.Lock()
         try:
             import pyttsx3  # noqa: F401
             self.disponible = True
         except ImportError:
-            print("Aviso: falta 'pyttsx3' (pip install pyttsx3). Sin voz.")
+            print("Aviso: falta 'pyttsx3' (pip install pyttsx3). Sin voz propia.")
             self.voz_lista.set()
         if self.disponible:
             threading.Thread(target=self._worker, daemon=True).start()
+        self.usa_lector()                          # que la primera frase ya vaya a JAWS
+
+    # ---- JAWS ----
+    def usa_lector(self):
+        """¿Habla ahora JAWS en lugar de la voz propia?"""
+        if self.lector in ("propia", "no", "ninguno") or not sys.platform.startswith("win"):
+            return False
+        ahora = time.monotonic()
+        if ahora - self._t_mirar_lector >= 3.0:
+            self._t_mirar_lector = ahora
+            visto = self.lector == "jaws" or LectorJAWS.activo()
+            if visto and (self._jaws is None or self._jaws.fallo and self.lector == "auto" and not self._jaws_visto):
+                self._jaws = LectorJAWS(al_fallar=lambda t, i: self._decir_propia(t, i))
+            if visto != self._jaws_visto:
+                print("Voz: JAWS está abierto; hablo a través de él." if visto else
+                      "Voz: JAWS se cerró; vuelvo a la voz propia del programa.")
+            self._jaws_visto = visto
+        return self._jaws_visto and self._jaws is not None and not self._jaws.fallo
+
+    def _decir_lector(self, texto, interrumpir):
+        with self._cerrojo:
+            ahora = time.monotonic()
+            dur = 0.4 + len(texto.split()) * 60.0 / self.ppm_lector
+            inicio = ahora if (interrumpir or self._fin_lector < ahora) else self._fin_lector
+            self._fin_lector = inicio + dur
+            self.hablando.set()
+            if self._reloj is not None:
+                self._reloj.cancel()
+            self._reloj = threading.Timer(self._fin_lector - ahora + 0.05, self._fin_reloj)
+            self._reloj.daemon = True
+            self._reloj.start()
+        self._jaws.decir(texto, interrumpir)
+
+    def _fin_reloj(self):
+        with self._cerrojo:
+            if time.monotonic() >= self._fin_lector - 0.06:
+                self.hablando.clear()
+
+    def _decir_propia(self, texto, interrumpir=False):
+        if not self.disponible:
+            if self.depurar:
+                print("[sin motor de voz]", texto[:90])
+            return
+        if interrumpir:
+            self._detener_propia()
+        self.hablando.set()
+        self.cola.put(texto)
 
     @staticmethod
     def _sapi(engine):
@@ -501,18 +675,17 @@ class Voz:
             if self.depurar:
                 print("[voz silenciada con F9]", texto[:90])
             return
-        if not self.disponible:
-            if self.depurar:
-                print("[sin motor de voz]", texto[:90])
-            return
+        jaws = self.usa_lector()
         if self.depurar:
-            print("[voz]", ("(interrumpe) " if interrumpir else "") + texto[:90])
-        if interrumpir:
-            self.detener()
-        self.hablando.set()
-        self.cola.put(texto)
+            print("[voz" + (" JAWS" if jaws else "") + "]", ("(interrumpe) " if interrumpir else "") + texto[:90])
+        if jaws:
+            if interrumpir:
+                self._detener_propia()
+            self._decir_lector(texto, interrumpir)
+        else:
+            self._decir_propia(texto, interrumpir)
 
-    def detener(self):
+    def _detener_propia(self):
         while True:
             try:
                 self.cola.get_nowait()
@@ -520,11 +693,20 @@ class Voz:
             except queue.Empty:
                 break
         self._detener.set()
+
+    def detener(self):
+        self._detener_propia()
+        if self._jaws is not None and not self._jaws.fallo and self._jaws_visto:
+            with self._cerrojo:
+                self._fin_lector = 0.0
+            self._jaws.callar()
         self.hablando.clear()
 
     def cerrar(self):
         self.detener()
         self.cola.put(None)
+        if self._jaws is not None:
+            self._jaws.cerrar()
 
 
 # ============================================================
@@ -1276,6 +1458,7 @@ F_BOTON = ("Arial", 20, "bold")
 F_ESTADO = ("Arial", 18)
 
 INSTRUCCIONES = ("Bienvenido al explorador de gráficas con textura. "
+                 "Muévete entre los botones con las flechas arriba y abajo, y pulsa Enter para elegir. "
                  "Pulsa F4 en cualquier momento para escuchar los botones disponibles y cuál está seleccionado. "
                  "Pulsa F2 para pegar el enlace de la gráfica, F3 para escanear el código QR impreso con la "
                  "cámara, o F5 para escanearlo con tu celular. "
@@ -1284,11 +1467,12 @@ INSTRUCCIONES = ("Bienvenido al explorador de gráficas con textura. "
 
 AYUDA_CAMARA = ("Teclas de la cámara. "
                 "F4: escuchar los botones de la parte inferior y cuál está seleccionado. "
-                "Flechas izquierda y derecha: moverte entre esos botones. "
-                "Enter: empezar la exploración, cuando esté disponible. "
+                "Flechas: moverte entre esos botones; Inicio y Fin: el primero y el último. "
+                "Enter: activar el botón seleccionado, o empezar la exploración cuando esté disponible. "
                 "R: repetir la descripción de la gráfica. A: autodetectar la placa. "
                 "C: calibrar la placa marcando sus cuatro esquinas, con ayuda de una persona vidente. "
                 "O: cambiar la orientación de la imagen, si la cámara la muestra girada o en espejo. "
+                "L: activar o desactivar el ajuste automático de luz. "
                 "Más y menos: agrandar o reducir el video. "
                 "Para escuchar la gráfica, junta las puntas del índice y del dedo medio sobre un elemento; "
                 "un instante con los dedos separados no corta el audio, y al separarlos del todo se calla. "
@@ -1297,10 +1481,12 @@ AYUDA_CAMARA = ("Teclas de la cámara. "
                 "F9: activar o silenciar la voz de la interfaz.")
 
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, pedido_frente=None):
         super().__init__()
+        self._pedido_frente = pedido_frente      # otra copia del programa pidió traer esta al frente
         self.cfg = cargar_config()
-        self.voz = Voz(self.cfg["velocidad_voz"], self.cfg.get("depurar_voz", True), self.cfg.get("voz", ""))
+        self.voz = Voz(self.cfg["velocidad_voz"], self.cfg.get("depurar_voz", True), self.cfg.get("voz", ""),
+                       self.cfg.get("lector_pantalla", "auto"), self.cfg.get("jaws_palabras_minuto", 260))
         self.voz.interfaz_activa = bool(self.cfg["voz_interfaz"])
         self.cola = queue.Queue()
         self.motor = None
@@ -1310,6 +1496,7 @@ class App(tk.Tk):
         self._t_escape = 0.0       # para el doble Escape que cierra el programa
         self._foco_prog = 0.0      # instante del último foco dado por el programa (no se anuncia)
         self._id_foco = None
+        self._sufijo_foco = ""     # posición ("3 de 6") que añaden las flechas al anuncio del foco
         self._dim_frame, self._escala, self._foto = (1, 1), 1.0, None
         self._caja_vista = VISTA_DEFECTO
 
@@ -1336,6 +1523,7 @@ class App(tk.Tk):
         self.bind_all("<F5>", lambda e: self._opcion_celular())
         self.bind_all("<F9>", lambda e: self._alternar_voz())
         self.bind_all("<Return>", self._enter_global)
+        self.bind_all("<KP_Enter>", self._enter_global)
         self.bind_all("<F4>", lambda e: self._leer_botones())
         self.bind_all("<Escape>", self._escape)
         self.bind_all("<Key>", self._tecla)
@@ -1343,7 +1531,8 @@ class App(tk.Tk):
 
         self.after(30, self._bucle)
         self._dar_foco(self.btn_enlace)            # punto de partida para Tab, flechas y F4
-        self.after(700, lambda: self._leer_instrucciones(explicito=False))
+        self.after(150, self._traer_al_frente)     # abierto desde un acceso directo: que tenga el teclado
+        self.after(700, self._bienvenida_al_abrir)
         if not self.voz.disponible:
             self._mensaje("Aviso: no está instalado pyttsx3, no habrá voz propia.", "error", hablar=False)
         self.after(400, self._comprobar_voz, 0)
@@ -1355,17 +1544,42 @@ class App(tk.Tk):
             if intentos < 40:
                 self.after(250, self._comprobar_voz, intentos + 1)
             return
-        if not self.voz.disponible:
+        if not self.voz.disponible and not self.voz.usa_lector():
             self._mensaje("No se pudo iniciar la voz del sistema. Revisa que pyttsx3 esté instalado.",
                           "error", hablar=False)
             return
-        if self.voz.voz_en_espanol is False:
+        if self.voz.voz_en_espanol is False and not self.voz.usa_lector():
             texto = (f"No encontré una voz en español en este equipo; uso la voz {self.voz.nombre_voz}. "
                      "Para instalarla: Configuración, Hora e idioma, Voz, Agregar voces, y elige Español. "
                      "Después vuelve a abrir el programa.")
             self._mensaje(texto, "error", hablar=False)
             self.voz.decir(texto + " No Spanish voice is installed: open Settings, Time and language, Speech, "
                            "Add voices, and add Spanish.", esencial=True)
+
+    def _traer_al_frente(self, avisar=False):
+        """Ventana delante y con el foco del teclado (si no, las teclas irían a otra ventana y
+        una persona ciega no sabría por qué no responde)."""
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(400, lambda: self.attributes("-topmost", False))
+            if sys.platform.startswith("win"):
+                try:
+                    import ctypes
+                    ctypes.windll.user32.SetForegroundWindow(int(self.wm_frame(), 16))
+                except Exception:
+                    pass
+            self.focus_force()
+            foco = self.focus_get()
+            if foco is None or foco is self:
+                self._dar_foco(self.btn_enlace if self.notebook.index("current") == 0 else self.btn_repetir)
+        except tk.TclError:
+            return
+        if avisar:
+            pantalla = "la bienvenida" if self.notebook.index("current") == 0 else "la cámara"
+            self.voz.decir(f"El explorador de gráficas ya estaba abierto. Estás en {pantalla}. "
+                           "Pulsa F1 para escuchar las instrucciones.", interrumpir=True, esencial=True)
 
     # ---------- construcción ----------
     def _estilo(self):
@@ -1381,9 +1595,18 @@ class App(tk.Tk):
                       activebackground=FG, activeforeground="#000000", disabledforeground="#777777",
                       highlightthickness=5, highlightbackground=BG, highlightcolor=ACENTO,
                       relief="raised", bd=4, padx=16, pady=12, takefocus=1, **kw)
-        b.bind("<Return>", lambda e: (b.invoke(), "break")[1])
-        b.bind("<FocusIn>", lambda e: self._anunciar_foco(aviso))
+        b.bind("<Return>", lambda e: (self._pulsar(b), "break")[1])
+        b.bind("<KP_Enter>", lambda e: (self._pulsar(b), "break")[1])
+        b.bind("<FocusIn>", lambda e: self._anunciar_foco(aviso, b))
         return b
+
+    def _pulsar(self, b):
+        """Enter sobre un botón: lo activa; si no está disponible, lo dice (no queda en silencio)."""
+        if str(b.cget("state")) == "disabled":
+            self.voz.decir("Este botón no está disponible todavía. Pulsa F4 para escuchar los botones.",
+                           interrumpir=True, esencial=True)
+        else:
+            b.invoke()
 
     def _etiqueta(self, padre, texto="", fuente=F_GRANDE, color=FG, **kw):
         return tk.Label(padre, text=texto, font=fuente, bg=BG, fg=color, wraplength=900, justify="left", **kw)
@@ -1415,6 +1638,7 @@ class App(tk.Tk):
                                 highlightthickness=5, highlightbackground="#444444", highlightcolor=ACENTO)
         self.entrada.pack(fill="x", pady=8)
         self.entrada.bind("<Return>", lambda e: self._enter_entrada())
+        self.entrada.bind("<KP_Enter>", lambda e: self._enter_entrada())
         self.entrada.bind("<FocusIn>", lambda e: self._anunciar_foco(
             "Cuadro de texto para el enlace. Pega con Control V y pulsa Enter para verificar."))
         fila = tk.Frame(self.panel_enlace, bg=BG)
@@ -1547,6 +1771,15 @@ class App(tk.Tk):
         if hablar:
             self.voz.decir(texto, interrumpir=interrumpir)
 
+    def _bienvenida_al_abrir(self):
+        """Al abrir siempre se oye algo (si no, quien no ve la pantalla no sabe si se abrió):
+        las instrucciones completas o, con la voz de la interfaz apagada (F9), una frase corta."""
+        if self.voz.interfaz_activa:
+            self._leer_instrucciones(explicito=False)
+        else:
+            self.voz.decir("Explorador de gráficas abierto. La voz de la interfaz está apagada: pulsa F9 "
+                           "para encenderla o F1 para escuchar las instrucciones.", interrumpir=True, esencial=True)
+
     def _leer_instrucciones(self, explicito=True):
         texto = INSTRUCCIONES if self.notebook.index("current") == 0 else AYUDA_CAMARA
         self.voz.decir(texto, interrumpir=True, esencial=explicito)
@@ -1578,13 +1811,22 @@ class App(tk.Tk):
         self._foco_prog = time.time()
         widget.focus_set()
 
-    def _anunciar_foco(self, aviso):
-        """Foco movido por la persona (Tab, flechas): se anuncia el botón."""
+    def _anunciar_foco(self, aviso, widget=None):
+        """Foco movido por la persona (Tab, flechas): se anuncia el botón, si está disponible y,
+        con las flechas, su posición ("3 de 6"). Es esencial: con JAWS es lo único que dice qué
+        botón tiene el foco (JAWS no "ve" los botones de tkinter), así que F9 no lo silencia."""
         if time.time() - self._foco_prog < 0.5:
+            self._sufijo_foco = ""
             return
+        texto = aviso
+        if widget is not None and str(widget.cget("state")) == "disabled":
+            texto += " No disponible por ahora."
+        texto += self._sufijo_foco
+        self._sufijo_foco = ""
         if self._id_foco is not None:
-            self.after_cancel(self._id_foco)         # si pulsa Tab varias veces seguidas, solo el último
-        self._id_foco = self.after(120, lambda: self.voz.decir(aviso, interrumpir=True))
+            self.after_cancel(self._id_foco)         # si pulsa varias veces seguidas, solo el último
+        # Un instante de espera: si JAWS dice algo propio al moverse el foco, esto lo corta.
+        self._id_foco = self.after(150, lambda: self.voz.decir(texto, interrumpir=True, esencial=True))
 
     def _enlace_editado(self, *_):
         """Si cambia el texto, el enlace validado deja de valer: hay que verificar otra vez."""
@@ -1627,6 +1869,7 @@ class App(tk.Tk):
             if b is foco:
                 actual = nombre
         donde = "de la parte inferior" if self.notebook.index("current") == 1 else "de esta pantalla"
+        # (con las flechas se recorren en este mismo orden)
         texto = f"Botones {donde}, de izquierda a derecha: " + ". ".join(partes) + ". "
         if actual:
             texto += f"El botón seleccionado ahora es: {actual}."
@@ -1634,14 +1877,40 @@ class App(tk.Tk):
             texto += "Ningún botón está seleccionado; usa Tab o las flechas."
         self.voz.decir(texto, interrumpir=True, esencial=True)
 
-    def _mover_foco_botones(self, paso):
-        """Flechas: pasa al botón anterior o siguiente que esté disponible."""
-        lista = [b for b, _n, _t in self._lista_botones() if str(b.cget("state")) != "disabled"]
+    def _lista_flechas(self):
+        """Lo que se recorre con las flechas: los botones disponibles de la pestaña y, si está
+        abierto, el cuadro del enlace (justo después de su botón)."""
+        lista = []
+        for b, _n, _t in self._lista_botones():
+            if str(b.cget("state")) != "disabled":
+                lista.append(b)
+            if b is self.btn_enlace and self.panel_enlace.winfo_ismapped():
+                lista.append(self.entrada)
+        return lista
+
+    def _mover_foco_botones(self, paso, a=None):
+        """Flechas: al anterior (paso -1) o siguiente (+1); Inicio/Fin: a="primero"/"ultimo".
+        Al pasar del último vuelve al primero (y lo dice)."""
+        lista = self._lista_flechas()
         if not lista:
+            self.voz.decir("No hay botones disponibles ahora. Pulsa F1 para escuchar las teclas.",
+                           interrumpir=True, esencial=True)
             return
         foco = self.focus_get()
-        i = lista.index(foco) if foco in lista else (-1 if paso > 0 else 0)
-        lista[(i + paso) % len(lista)].focus_set()      # el aviso sale por <FocusIn>
+        if a == "primero":
+            j = 0
+        elif a == "ultimo":
+            j = len(lista) - 1
+        else:
+            i = lista.index(foco) if foco in lista else (-1 if paso > 0 else 0)
+            j = (i + paso) % len(lista)
+        vuelta = a is None and foco in lista and (j - lista.index(foco)) * paso < 0
+        self._sufijo_foco = f" {j + 1} de {len(lista)}." + (" Volviste al principio." if vuelta and paso > 0
+                                                             else " Volviste al final." if vuelta else "")
+        if lista[j] is foco:                             # ya estaba ahí (un solo botón): repetirlo
+            foco.event_generate("<FocusIn>")
+        else:
+            lista[j].focus_set()                         # el aviso sale por <FocusIn>
 
     def _escape(self, _e=None):
         """Escape = retroceder un nivel, siempre. Al llegar a la pantalla de
@@ -1871,6 +2140,7 @@ class App(tk.Tk):
             cfg.update({"nombre_camara": self.cfg["camara_qr"], "indice_camara": None,
                         "resolucion": self.cfg.get("camara_qr_resolucion") or [1280, 720],
                         "resolucion_qr": "normal", "qr_zoom": False, "exposicion": None,
+                        "luz_controla_camara": False,       # el celular ajusta su exposición
                         "voltear": "ninguno"})
         self.motor = MotorVision(self.cola, self.voz, cfg, crear_interaccion=self._crear_interaccion)
         self.motor.set_modo(modo)
@@ -1957,6 +2227,16 @@ class App(tk.Tk):
         actual = actual if actual in orden else "ninguno"
         self.motor.set_orientacion(orden[(orden.index(actual) + 1) % len(orden)])
 
+    def _alternar_luz(self):
+        """Tecla L: luz automática (exposición de la cámara + brillo/contraste) sí/no."""
+        activo = not bool(self.cfg.get("autoajuste_luz", True))
+        self.cfg["autoajuste_luz"] = activo
+        guardar_config(self.cfg)
+        if self.motor is not None:
+            self.motor.set_autoajuste_luz(activo)
+        self._mensaje("Ajuste automático de luz activado." if activo else
+                      "Ajuste automático de luz desactivado. La cámara vuelve a su exposición de siempre.")
+
     def _autodetectar(self):
         if self.motor is None or self.fase != "explorando":
             self._mensaje("La autodetección funciona durante la exploración.", "error")
@@ -2007,9 +2287,19 @@ class App(tk.Tk):
                 and not e.keysym.startswith(("Shift", "Control", "Alt", "Meta", "Caps", "Super"))):
             self._t_escape = 0.0                       # cualquier otra tecla cancela el cierre
             self.voz.decir("Cierre cancelado.", interrumpir=True)
+        k = e.keysym.lower()
+        # Flechas en las dos pestañas: ↑/← anterior, ↓/→ siguiente, Inicio/Fin primero/último.
+        # En el cuadro del enlace ← → Inicio Fin mueven el cursor del texto; ↑ ↓ salen de él.
+        if k in ("up", "down", "left", "right", "home", "end"):
+            if isinstance(e.widget, tk.Entry) and k not in ("up", "down"):
+                return
+            if k in ("home", "end"):
+                self._mover_foco_botones(0, "primero" if k == "home" else "ultimo")
+            else:
+                self._mover_foco_botones(-1 if k in ("up", "left") else +1)
+            return "break"
         if self.notebook.index("current") != 1 or isinstance(e.widget, tk.Entry):
             return
-        k = e.keysym.lower()
         if k == "r":
             self._repetir_descripcion()
         elif k == "c":
@@ -2018,10 +2308,8 @@ class App(tk.Tk):
             self._siguiente_orientacion()
         elif k == "a":
             self._autodetectar()
-        elif k == "left":
-            self._mover_foco_botones(-1)
-        elif k == "right":
-            self._mover_foco_botones(+1)
+        elif k == "l":
+            self._alternar_luz()
         elif k in ("plus", "equal", "kp_add"):
             self._cambiar_tamano_video(+0.1)
         elif k in ("minus", "kp_subtract"):
@@ -2029,6 +2317,9 @@ class App(tk.Tk):
 
     # ---------- bucle de eventos ----------
     def _bucle(self):
+        if self._pedido_frente is not None and self._pedido_frente.is_set():
+            self._pedido_frente.clear()
+            self._traer_al_frente(avisar=True)
         try:
             while True:
                 self._evento(self.cola.get_nowait())
@@ -2237,14 +2528,93 @@ class App(tk.Tk):
         self.destroy()
 
 
+# ============================================================
+# UNA SOLA COPIA ABIERTA
+# ============================================================
+PUERTO_UNICA_COPIA = 47913          # solo en 127.0.0.1 (no sale de la computadora)
+
+
+def pedir_a_la_copia_abierta():
+    """Si ya hay un explorador abierto, le pide que se ponga al frente. True si contestó."""
+    import socket
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)   # que pueda ponerse delante
+        except Exception:
+            pass
+    try:
+        with socket.create_connection(("127.0.0.1", PUERTO_UNICA_COPIA), timeout=0.6) as c:
+            c.sendall(b"explorador:frente\n")
+            c.settimeout(1.5)
+            return c.recv(64).startswith(b"explorador:ok")
+    except OSError:
+        return False
+
+
+def escuchar_otras_copias():
+    """Queda atento a que se intente abrir otra copia. Devuelve el Event que se activa
+    entonces (o None si el puerto no está libre: el programa funciona igual)."""
+    import socket
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        srv.bind(("127.0.0.1", PUERTO_UNICA_COPIA))
+        srv.listen(2)
+    except OSError:
+        srv.close()
+        return None
+    evento = threading.Event()
+
+    def atender():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                c.settimeout(1.0)
+                if c.recv(64).startswith(b"explorador:frente"):
+                    evento.set()
+                    c.sendall(b"explorador:ok\n")
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+    threading.Thread(target=atender, daemon=True).start()
+    return evento
+
+
 def main():
+    try:
+        import aviso_sistema
+    except ImportError:
+        aviso_sistema = None
+    if aviso_sistema is not None:
+        ruta = aviso_sistema.preparar_registro(CARPETA)     # sin consola (acceso directo): a un archivo
+        if ruta:
+            print("Registro de este arranque:", ruta)
+    if pedir_a_la_copia_abierta():
+        print("Ya había un explorador abierto: lo traje al frente.")
+        return
     if sys.platform.startswith("win"):
         try:
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    App().mainloop()
+    pedido_frente = escuchar_otras_copias()
+    try:
+        App(pedido_frente).mainloop()
+    except Exception as e:
+        traceback.print_exc()
+        if aviso_sistema is not None:
+            aviso_sistema.mensaje("Explorador de gráficas",
+                                  f"El explorador se cerró por un error: {e}. Los detalles quedaron en el "
+                                  "archivo registro_explorador.txt de su carpeta.", error=True)
+        raise
 
 
 if __name__ == "__main__":

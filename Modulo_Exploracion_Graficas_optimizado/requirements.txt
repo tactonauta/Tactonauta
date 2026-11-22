@@ -25,7 +25,8 @@ numpy>=1.26
 # --- Voz ---
 # El programa busca solo una voz en español aunque Windows esté en inglés (también las
 # voces "OneCore" de Configuración > Hora e idioma > Voz > Agregar voces). comtypes ya
-# viene con pyttsx3 en Windows; se lista porque el programa lo usa directamente.
+# viene con pyttsx3 en Windows; se lista porque el programa lo usa directamente
+# (también para hablar a través de JAWS cuando está abierto).
 pyttsx3>=2.90
 comtypes>=1.2; sys_platform == "win32"
 

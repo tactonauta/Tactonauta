@@ -13,6 +13,7 @@ de la placa (origen arriba a la izquierda, el mismo lienzo que DatosGrafica):
     Superposicion   dibujo de la gráfica sobre el video, con el elemento resaltado
     DetectorMano    MediaPipe (API Tasks), opcionalmente recortado a la placa
     LectorQR        lectura del QR (con presupuesto de tiempo y variante "relieve")
+    AutoLuz         exposición de la cámara + brillo/contraste automáticos, en todo momento
     Captura         hilo que conserva solo el último frame de la cámara
     MotorVision     hilo de la cámara: QR, registro, mano y superposición
 
@@ -1681,6 +1682,425 @@ class Superposicion:
 
 
 # ============================================================
+# LUZ: EXPOSICIÓN DE LA CÁMARA + BRILLO/CONTRASTE AUTOMÁTICOS
+# ============================================================
+_EXPOSICION_APRENDIDA = {}     # última exposición estable por cámara (mientras el programa sigue abierto)
+_TOPE_FPS_APRENDIDO = {}       # exposición más larga que no le baja los fps, por cámara
+
+
+def fijar_exposicion(cap, valor, a_manual=True):
+    """valor: número = exposición manual (DirectShow y Media Foundation: 2^valor segundos,
+    p. ej. -6 ≈ 1/64 s; V4L2 en Linux: unidades de 100 µs) · None = la automática del driver.
+    Devuelve lo que contesta el driver (solo informativo: algunos dicen que sí y no hacen
+    nada, otros dicen que no y sí lo hacen; AutoLuz comprueba el efecto en la imagen)."""
+    try:
+        if valor is None:
+            if sys.platform.startswith("win"):
+                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)   # una de las dos, según el driver
+                return bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1))
+            return bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 3) or cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75))
+        if a_manual:
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)       # manual (DirectShow / V4L2)
+        return bool(cap.set(cv2.CAP_PROP_EXPOSURE, float(valor)))
+    except Exception:
+        return False
+
+
+def _percentil_hist(hist, q):
+    c = np.cumsum(hist)
+    return float(np.searchsorted(c, q * c[-1])) if c[-1] > 0 else 0.0
+
+
+class AutoLuz:
+    """Ajuste automático de la luz, en todo momento, en dos capas.
+
+    1. EXPOSICIÓN DE LA CÁMARA (la luz que de verdad entra). Con poca luz muchas webcams en
+       automático alargan la exposición y bajan solas a 15 fps; por eso se fijaba
+       "exposicion": -6. Fija, en un aula muy iluminada la imagen sale quemada (blanca, sin
+       detalle) y en una sala oscura, apagada. Aquí la mueve el programa, de paso en paso,
+       mirando la placa (o el centro de la imagen mientras no se sabe dónde está):
+         · baja si la placa está demasiado clara o tiene zonas quemadas;
+         · sube si está oscura y a sus partes claras les queda margen;
+         · nunca pasa de "exposicion_max" (-5 ≈ 1/32 s: lo más largo que cabe a 30 fps) y,
+           si al alargarla la cámara pierde fps, aprende ese tope y vuelve atrás;
+         · entre "oscura" y "quemada" hay una zona amplia sin cambios: el ajuste fino lo
+           hace la capa 2, que no tiene saltos;
+         · tras cada cambio espera a que se vea antes de decidir otro, no vuelve enseguida a
+           un valor que acaba de descartar (no "bombea") y una mano que pasa no la mueve.
+       Si el driver no hace caso a la exposición, lo nota en la imagen y deja de tocarla.
+    2. BRILLO Y CONTRASTE POR SOFTWARE (aunque el driver no deje tocar nada): una tabla
+       (LUT) que estira los tonos de la placa entre sus percentiles 0,5 y 99,5 (del canal
+       más oscuro y del más claro, para no saturar colores) —con un tope de ganancia para
+       no amplificar ruido— y una gamma que acerca su mediana al gris medio. Se suaviza en el tiempo para que no parpadee. La imagen corregida es la que
+       usan la mano, la placa, el QR y el video.
+    Si ni así alcanza (sol directo, reflejo fuerte o casi a oscuras) deja preparado un aviso
+    ("claro" u "oscuro") para decirlo con la voz.
+
+    Uso (siempre desde el hilo de la cámara):
+        luz.iniciar(valor_inicial)
+        salida = luz.procesar(frame, roi, n_camara)     # roi = (x0, y0, x1, y1) o None
+        pedido = luz.tomar_pedido()                     # (valor,) para Captura.pedir_exposicion
+        aviso = luz.tomar_aviso()                       # "claro" | "oscuro" | None
+    """
+
+    GAMMA_SRGB = 2.2          # el gris de 8 bits ≈ luz^(1/2.2): 1 paso de exposición ≈ ×1,37 en gris
+    ESPERA_S = 0.35           # lo que tarda en verse un cambio de exposición
+    VENTANA = 4               # medidas seguidas que se juntan para decidir (mediana)
+    TECHO_LUCES = 200         # el percentil 97 del canal más claro se quiere por debajo de esto
+    UMBRAL_EV = 0.8           # error (en pasos de luz) a partir del cual se mueve la exposición
+    MEMORIA_S = 20.0          # cuánto se evita volver a un valor recién descartado
+    SIN_RESPUESTA_S = 15.0    # cuánto dura un tope aprendido porque la imagen no cambió
+    AVISO_TRAS_S = 4.0
+    AVISO_CADA_S = 90.0
+
+    def __init__(self, cfg, escala=None, depurar=None):
+        self.cfg = cfg
+        self.activo = bool(cfg.get("autoajuste_luz", True))
+        self.controla_camara = bool(cfg.get("luz_controla_camara", True))
+        self.depurar = bool(cfg.get("depurar_vision", True)) if depurar is None else depurar
+        self.escala = escala or ("log2" if sys.platform.startswith("win") else "lineal")
+        if self.escala == "log2":
+            self.minimo = float(cfg.get("exposicion_min", -12))
+            self.maximo = float(cfg.get("exposicion_max", -5))
+            self.defecto = -6.0
+        else:                                      # V4L2: 100 µs; 330 ≈ 1/30 s
+            self.minimo = float(cfg.get("exposicion_lineal_min", 2))
+            self.maximo = float(cfg.get("exposicion_lineal_max", 330))
+            self.defecto = 150.0
+        self.objetivo = float(cfg.get("luz_objetivo", 120))
+        self.fuerza = min(1.0, max(0.0, float(cfg.get("luz_correccion", 1.0))))
+        self.ganancia_max = max(1.0, float(cfg.get("luz_ganancia_max", 2.2)))
+        self.valor = None                  # exposición manual pedida (None = no la controla)
+        self.cambios = 0
+        self.ultimo = None                 # últimas medidas (sin corregir) de la zona medida
+        self.ganancia, self.gamma = 1.0, 1.0
+        self._pedido = None
+        self._previo = None
+        self._t_cambio = -1e9
+        self._ventana = []
+        self._antes = None                 # (media, quemado, pasos) antes del último cambio
+        self._listo = False
+        self._descartados = {}             # valor → ("claro" | "oscuro", hasta)
+        self.tope_fps = None               # exposición más larga que no baja los fps (aprendida)
+        self._fps_ref = None               # (fps buenos, exposición más larga con esos fps)
+        self._limite_temporal = {}         # +1 / -1 → (valor, hasta): la imagen no cambió al pasarlo
+        self._sin_respuesta = 0
+        self._segunda_mirada = False
+        self._marcas = []                  # (t, n_camara) para medir los fps
+        self._lo = self._hi = self._med = None
+        self._lut = None
+        self._desde = {"claro": None, "oscuro": None}
+        self._avisado = {"claro": -1e9, "oscuro": -1e9}
+        self._aviso = None
+
+    # ---- estado ----
+    @property
+    def controlando(self):
+        return self.activo and self.controla_camara and self.valor is not None
+
+    @property
+    def listo(self):
+        """¿Ya se puede confiar en la imagen? (exposición asentada o sin control de cámara)."""
+        return not self.controlando or self._listo
+
+    def plausible(self, v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(v):
+            return False
+        return (-16.0 <= v <= 0.0) if self.escala == "log2" else (0.0 < v <= 20000.0)
+
+    def resumen(self):
+        u = self.ultimo or {}
+        exp = "driver" if self.valor is None else f"{self.valor:g}"
+        return (f"luz: exposición {exp} · media {u.get('media', 0):.0f} · quemado "
+                f"{100 * u.get('quemado', 0):.1f}% · contraste x{self.ganancia:.2f} · gamma {self.gamma:.2f}")
+
+    # ---- control desde fuera ----
+    def iniciar(self, valor=None, ahora=None):
+        """Toma el control de la exposición desde 'valor' (None o raro → el de defecto)."""
+        if not (self.activo and self.controla_camara):
+            return
+        ahora = time.monotonic() if ahora is None else ahora
+        v = float(valor) if self.plausible(valor) else self.defecto
+        if self.escala == "log2":
+            v = float(round(v))
+        self._previo = None
+        self._cambiar(self._limitar(v, ahora), ahora, "inicio")
+
+    def set_activo(self, activo):
+        self.activo = bool(activo)
+        if not self.activo:
+            self.valor, self._pedido, self._lut, self._lo = None, None, None, None
+            self.ganancia, self.gamma = 1.0, 1.0
+
+    def tomar_pedido(self):
+        p, self._pedido = self._pedido, None
+        return p
+
+    def tomar_aviso(self):
+        a, self._aviso = self._aviso, None
+        return a
+
+    def aplicar(self, frame):
+        """Solo la corrección de brillo/contraste vigente (sin medir ni decidir)."""
+        if not self.activo or self._lut is None or frame is None:
+            return frame
+        return cv2.LUT(frame, self._lut)
+
+    # ---- medida ----
+    def medir(self, frame, roi=None):
+        h, w = frame.shape[:2]
+        x0, y0, x1, y1 = int(0.2 * w), int(0.2 * h), int(0.8 * w), int(0.8 * h)
+        if roi is not None:
+            a0, b0 = max(0, int(roi[0])), max(0, int(roi[1]))
+            a1, b1 = min(w, int(roi[2])), min(h, int(roi[3]))
+            if a1 - a0 >= 16 and b1 - b0 >= 16:
+                x0, y0, x1, y1 = a0, b0, a1, b1
+        paso = max(1, int(math.sqrt((x1 - x0) * (y1 - y0) / 20000.0)))
+        zona = np.ascontiguousarray(frame[y0:y1:paso, x0:x1:paso])
+        if zona.ndim == 3:
+            gris = cv2.cvtColor(zona, cv2.COLOR_BGR2GRAY)
+            claro = zona.max(axis=2)                # el canal que se quema primero
+            oscuro = zona.min(axis=2)
+        else:
+            gris = claro = oscuro = zona
+        hg = np.bincount(gris.ravel(), minlength=256).astype(np.float64)
+        hc = np.bincount(claro.ravel(), minlength=256).astype(np.float64)
+        ho = np.bincount(oscuro.ravel(), minlength=256).astype(np.float64)
+        n = hg.sum() or 1.0
+        # Los extremos del estiramiento salen del canal más oscuro y del más claro: así la
+        # LUT (igual para los 3 canales) no satura el azul de una placa morada ni el rojo de
+        # una salmón, y se conservan sus colores (la autodetección los usa).
+        return {"media": float((hg * np.arange(256)).sum() / n),
+                "mediana": _percentil_hist(hg, 0.5),
+                "p_bajo": _percentil_hist(ho, 0.005), "p_alto": _percentil_hist(hc, 0.995),
+                "p97": _percentil_hist(hc, 0.97), "quemado": float(hc[250:].sum() / n)}
+
+    # ---- un frame ----
+    def procesar(self, frame, roi=None, n_camara=None, ahora=None):
+        """Mide la zona, decide la exposición (queda en tomar_pedido) y devuelve el frame corregido."""
+        if not self.activo or frame is None:
+            return frame
+        ahora = time.monotonic() if ahora is None else ahora
+        est = self.medir(frame, roi)
+        self.ultimo = est
+        if n_camara is not None:
+            self._marcas.append((ahora, n_camara))
+            if len(self._marcas) > 150:
+                del self._marcas[:30]
+        if self.controlando and not self._seguir_fps(ahora):
+            self._controlar(est, ahora)
+        self._vigilar(est, ahora)
+        self._actualizar_lut(est, ahora)
+        return cv2.LUT(frame, self._lut)
+
+    # ---- exposición ----
+    def _mover(self, v, pasos):
+        if self.escala == "log2":
+            return float(v + pasos)
+        return float(max(1, round(v * 2.0 ** pasos)))
+
+    def _pasos(self, a, b):
+        return (b - a) if self.escala == "log2" else math.log2(max(b, 1e-6) / max(a, 1e-6))
+
+    def _techo(self, ahora):
+        t = self.maximo
+        if self.tope_fps is not None:
+            t = min(t, self.tope_fps)
+        lim = self._limite_temporal.get(+1)
+        if lim is not None and lim[1] > ahora:
+            t = min(t, lim[0])
+        return t
+
+    def _suelo(self, ahora):
+        s = self.minimo
+        lim = self._limite_temporal.get(-1)
+        if lim is not None and lim[1] > ahora:
+            s = max(s, lim[0])
+        return s
+
+    def _limitar(self, v, ahora):
+        return min(self._techo(ahora), max(self._suelo(ahora), v))
+
+    def _fps(self, desde, hasta=None):
+        m = [(t, n) for t, n in self._marcas if t >= desde and (hasta is None or t <= hasta)]
+        if len(m) < 2 or m[-1][0] - m[0][0] < 0.8:
+            return None
+        return (m[-1][1] - m[0][1]) / (m[-1][0] - m[0][0])
+
+    def _seguir_fps(self, ahora):
+        """fps de la cámara con la exposición actual. Recuerda la exposición más larga que aún
+        da los fps buenos; si con una más larga bajan, ese es el tope: vuelve a él (True)."""
+        if self._pedido is not None:
+            return False
+        fps = self._fps(max(ahora - 1.2, self._t_cambio + 0.3))
+        if fps is None:
+            return False
+        ref = self._fps_ref
+        if ref is None or fps > 1.05 * ref[0] or (fps >= 0.9 * ref[0] and self.valor > ref[1]):
+            self._fps_ref = (fps if ref is None else max(fps, ref[0]), self.valor)
+        elif fps < 0.8 * ref[0] and fps < 26 and self.valor > ref[1]:
+            tope = max(ref[1], self._mover(self.valor, -1))
+            print(f"Luz: con exposición {self.valor:g} la cámara baja a {fps:.0f} fps "
+                  f"(con {ref[1]:g} daba {ref[0]:.0f}); el tope queda en {tope:g}.")
+            self.tope_fps = tope
+            self._cambiar(tope, ahora, "fps")
+            return True
+        return False
+
+    def _cambiar(self, v, ahora, motivo, media=None, quemado=None):
+        anterior = self.valor
+        self._previo = anterior
+        self.valor = v
+        self._pedido = (v,)
+        self._t_cambio = ahora
+        self._ventana = []
+        self._listo = False
+        self._antes = None
+        self._segunda_mirada = False
+        if anterior is not None and motivo in ("subir", "bajar") and media is not None:
+            self._antes = (media, quemado, self._pasos(anterior, v))
+        if anterior is not None:
+            self.cambios += 1
+        if self.depurar and motivo != "inicio":
+            print("Luz: exposición %s → %g (%s%s)" % (
+                "?" if anterior is None else f"{anterior:g}", v, motivo,
+                "" if media is None else f"; media {media:.0f}, quemado {100 * (quemado or 0):.1f}%"))
+
+    def _bloqueado(self, nuevo, sube, fuerte, ahora):
+        """Primer valor descartado hace poco entre el actual y 'nuevo' (o None)."""
+        tipo = "claro" if sube else "oscuro"
+        for v, (motivo, hasta) in sorted(self._descartados.items(), reverse=not sube):
+            if hasta <= ahora or motivo != tipo or fuerte:
+                continue
+            if (sube and self.valor < v <= nuevo) or (not sube and nuevo <= v < self.valor):
+                return v
+        return None
+
+    def _controlar(self, est, ahora):
+        if self._pedido is not None or ahora - self._t_cambio < self.ESPERA_S:
+            return
+        self._ventana.append(est)
+        if len(self._ventana) < self.VENTANA:
+            return
+        self._ventana = self._ventana[-self.VENTANA:]
+        medias = [e["media"] for e in self._ventana]
+        if max(medias) > 1.25 * max(min(medias), 1.0):
+            self._antes = None      # la escena cambia (luz de la sala, una mano): no se puede saber
+            return                  # si respondió la cámara; se espera a que pare
+        media = float(np.median(medias))
+        p97 = float(np.median([e["p97"] for e in self._ventana]))
+        quemado = float(np.median([e["quemado"] for e in self._ventana]))
+        # 1) ¿Cambió la imagen con el último cambio? Si no, ese lado es un tope (por un rato) y,
+        #    a la segunda, se deja de tocar la cámara: su driver ignora la exposición. (Si cambió
+        #    al revés de lo esperado, cambió la escena: no se saca ninguna conclusión.)
+        if self._antes is not None:
+            m0, q0, pasos = self._antes
+            self._antes = None
+            medible = max(q0, quemado) < 0.9 and max(m0, media) < 250 and min(m0, media) > 8
+            if medible and pasos:
+                visto = self.GAMMA_SRGB * math.log2(max(media, 1.0) / max(m0, 1.0))
+                cambio_quemado = max(q0, quemado) >= 0.02 and abs(quemado - q0) >= 0.25 * max(q0, quemado)
+                if abs(visto) < 0.25 * abs(pasos) and not cambio_quemado:
+                    if not self._segunda_mirada:    # algunos drivers tardan: mirar otra vez
+                        self._segunda_mirada, self._antes = True, (m0, q0, pasos)
+                        self._ventana, self._t_cambio = [], ahora
+                        return
+                    self._sin_respuesta += 1
+                    lado = 1 if pasos > 0 else -1
+                    self._limite_temporal[lado] = (self._previo, ahora + self.SIN_RESPUESTA_S)
+                    if self._sin_respuesta >= 2:
+                        self.controla_camara = False
+                        print("Luz: la cámara no responde a los cambios de exposición; la dejo como "
+                              "está y solo corrijo brillo y contraste.")
+                        return
+                    self._cambiar(self._previo, ahora, "la imagen no cambió: vuelvo")
+                    return
+                self._sin_respuesta = 0
+        # 2) ¿Subir, bajar o quedarse? Se expone "a la derecha": lo más claro posible sin
+        #    quemar (más luz = menos ruido), y se sube si además la placa está oscura. Entre
+        #    medias hay una zona amplia sin cambios: el ajuste fino lo hace la corrección.
+        g = self.GAMMA_SRGB
+        ev_medio = g * math.log2(self.objetivo / max(media, 1.0))
+        ev_luces = g * math.log2(self.TECHO_LUCES / max(p97, 1.0))
+        pasos, motivo = 0, ""
+        # (Un reflejo pequeño en una escena oscura no la baja: se perdería todo lo demás.)
+        if (quemado >= 0.02 and (media >= 70 or quemado >= 0.08)) or ev_medio <= -1.6:
+            pasos = -1
+            if quemado >= 0.3:
+                pasos = -3 if (quemado >= 0.8 and media >= 240) else -2
+            motivo = "bajar"
+        elif (ev_luces >= self.UMBRAL_EV and ev_medio >= 0.3 and quemado < 0.01
+              and (self._fps_ref is not None or not self._marcas)):     # antes, saber los fps de ahora
+            pasos = max(1, min(2, int(math.floor(min(ev_luces, ev_medio)))))
+            motivo = "subir"
+        if pasos:
+            sube = pasos > 0
+            fuerte = (min(ev_luces, ev_medio) >= 2.0) if sube else (quemado >= 0.10 or ev_medio <= -2.0)
+            if fuerte:
+                self._descartados.clear()   # cambió mucho la luz: lo descartado ya no vale
+            nuevo = self._limitar(self._mover(self.valor, pasos), ahora)
+            v_bloq = self._bloqueado(nuevo, sube, fuerte, ahora)
+            if v_bloq is not None:
+                nuevo = self._limitar(self._mover(v_bloq, -1 if sube else 1), ahora)
+                if (sube and nuevo <= self.valor) or (not sube and nuevo >= self.valor):
+                    nuevo = self.valor
+            if abs(self._pasos(self.valor, nuevo)) > 1e-6:
+                self._descartados[self.valor] = ("oscuro" if sube else "claro", ahora + self.MEMORIA_S)
+                self._cambiar(nuevo, ahora, motivo, media, quemado)
+                return
+        self._listo = True
+
+    # ---- avisos ----
+    def _vigilar(self, est, ahora):
+        controla = self.controlando
+        condiciones = {
+            "oscuro": est["media"] < 40 and (not controla or self.valor >= self._techo(ahora) - 1e-6),
+            "claro": est["quemado"] >= 0.10 and (not controla or self.valor <= self._suelo(ahora) + 1e-6),
+        }
+        for k, c in condiciones.items():
+            if not c:
+                self._desde[k] = None
+                continue
+            if self._desde[k] is None:
+                self._desde[k] = ahora
+            elif ahora - self._desde[k] >= self.AVISO_TRAS_S and ahora - self._avisado[k] >= self.AVISO_CADA_S:
+                self._avisado[k], self._aviso = ahora, k
+
+    # ---- brillo y contraste ----
+    def _actualizar_lut(self, est, ahora):
+        a = 0.5 if (self._lo is None or ahora - self._t_cambio < 0.7) else 0.12
+        if self._lo is None:
+            self._lo, self._hi, self._med = est["p_bajo"], est["p_alto"], est["mediana"]
+        else:
+            self._lo += a * (est["p_bajo"] - self._lo)
+            self._hi += a * (est["p_alto"] - self._hi)
+            self._med += a * (est["mediana"] - self._med)
+        lo, hi = self._lo, max(self._hi, self._lo + 1.0)
+        ancho_min = 255.0 / self.ganancia_max
+        if hi - lo < ancho_min:                  # imagen casi plana: no estirar el ruido
+            c = (lo + hi) / 2
+            lo, hi = c - ancho_min / 2, c + ancho_min / 2
+            if lo < 0:
+                lo, hi = 0.0, ancho_min
+            if hi > 255:
+                lo, hi = 255.0 - ancho_min, 255.0
+        t_med = min(0.95, max(0.05, (self._med - lo) / (hi - lo)))
+        objetivo_t = min(0.8, max(0.2, self.objetivo / 255.0))
+        gamma = (math.log(objetivo_t) / math.log(t_med)) ** 0.6     # corrección parcial: más natural
+        gamma = min(1.6, max(0.6, gamma))
+        x = np.arange(256, dtype=np.float32)
+        y = 4.0 + 247.0 * np.clip((x - lo) / (hi - lo), 0.0, 1.0) ** gamma
+        y = self.fuerza * y + (1.0 - self.fuerza) * x
+        self._lut = np.clip(y + 0.5, 0, 255).astype(np.uint8)
+        self.ganancia, self.gamma = 247.0 / (hi - lo) * self.fuerza + (1.0 - self.fuerza), gamma
+
+
+
+# ============================================================
 # CAPTURA (solo el último frame)
 # ============================================================
 def fijar_formato(cap, ancho, alto, mjpg=True):
@@ -1712,7 +2132,7 @@ class Captura(threading.Thread):
     procesamiento (mano, QR) nunca trabaja con imágenes viejas acumuladas en
     el búfer del driver: es la causa principal del retraso al mover la mano.
     pedir_resolucion() cambia la resolución desde este mismo hilo (entre dos
-    lecturas), para no tocar la cámara mientras otro hilo lee."""
+    lecturas), para no tocar la cámara mientras otro hilo lee. Lo mismo pedir_exposicion()."""
 
     def __init__(self, cap, mjpg=True):
         super().__init__(daemon=True)
@@ -1720,6 +2140,9 @@ class Captura(threading.Thread):
         self.cond = threading.Condition()
         self._fin = threading.Event()
         self._resolucion = None
+        self._exposicion = None           # pedido pendiente: (valor,); valor None = automática del driver
+        self.exposicion = None            # última aplicada, (valor,), o None si nunca se tocó
+        self.resultado_exposicion = None  # (valor, lo que contestó el driver)
         self.mjpg = mjpg
         self.cambios = 0                  # cuántos cambios de resolución se aplicaron
         self.n_cambio = 0                 # número del último frame anterior al último cambio
@@ -1728,6 +2151,19 @@ class Captura(threading.Thread):
     def pedir_resolucion(self, ancho, alto):
         self._resolucion = (int(ancho), int(alto))
 
+    def pedir_exposicion(self, valor):
+        """valor: número (manual) o None (automática del driver). Se aplica entre dos lecturas."""
+        self._exposicion = (None if valor is None else float(valor),)
+
+    def _aplicar_exposicion(self):
+        (v,), self._exposicion = self._exposicion, None
+        manual_antes = self.exposicion is not None and self.exposicion[0] is not None
+        ok = fijar_exposicion(self.cap, v, a_manual=not manual_antes)
+        if not ok and (self.resultado_exposicion is None or self.resultado_exposicion[1]):
+            print("Aviso: el driver contestó que no a la exposición %s (se comprueba en la imagen)." %
+                  ("automática" if v is None else f"{v:g}"))
+        self.exposicion, self.resultado_exposicion = (v,), (v, ok)
+
     def run(self):
         fallos = 0
         while not self._fin.is_set():
@@ -1735,8 +2171,13 @@ class Captura(threading.Thread):
                 (rw, rh), self._resolucion = self._resolucion, None
                 aw, ah, self.formato = fijar_formato(self.cap, rw, rh, self.mjpg)
                 print("Resolución de la cámara: %dx%d (formato %s)" % (aw, ah, self.formato))
+                if self.exposicion is not None and self.exposicion[0] is not None and self._exposicion is None:
+                    self._exposicion = self.exposicion  # algunos drivers la olvidan al cambiar el tamaño
+                    self.exposicion = None
                 with self.cond:
                     self.cambios, self.n_cambio = self.cambios + 1, self.n
+            if self._exposicion is not None:
+                self._aplicar_exposicion()
             ok, f = self.cap.read()
             ok = ok and f is not None and f.size > 0
             fallos = 0 if ok else fallos + 1
@@ -1868,6 +2309,9 @@ class MotorVision(threading.Thread):
         self._ignorar_fija = False                # la fija de la configuración resultó recortar
         self.zoom = None
         self._t_zoom, self._zoom_avisado = None, False
+        # Luz: exposición de la cámara + brillo/contraste automáticos (tecla L).
+        self.luz = AutoLuz(cfg)
+        self._luz_pedida = None                   # True / False desde la GUI (se aplica en este hilo)
 
     # ---- control desde la GUI ----
     def set_modo(self, modo):
@@ -1899,6 +2343,10 @@ class MotorVision(threading.Thread):
     def pedir_autodetectar(self):
         self._autodetectar = True
 
+    def set_autoajuste_luz(self, activo):
+        """Desde la GUI (tecla L): se aplica en el hilo de la cámara."""
+        self._luz_pedida = bool(activo)
+
     def parar(self):
         self._parar.set()
 
@@ -1911,7 +2359,8 @@ class MotorVision(threading.Thread):
         en algunos equipos Windows DirectShow abre pero da frames vacíos, o el
         formato MJPG no está soportado. Devuelve el VideoCapture o None.
         "exposicion" (configuración): con poca luz muchas webcams alargan la exposición
-        y bajan solas a 15 fps; un valor fijo (p. ej. -6 en DirectShow ≈ 1/64 s) lo evita."""
+        y bajan solas a 15 fps; un valor fijo (p. ej. -6 en DirectShow ≈ 1/64 s) lo evita.
+        Con "autoajuste_luz" es solo el punto de partida: luego la mueve AutoLuz."""
         try:
             cap = cv2.VideoCapture(idx, backend)
         except Exception:
@@ -1927,8 +2376,7 @@ class MotorVision(threading.Thread):
             cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)      # el QR llega a distintas alturas
             exp = self.cfg.get("exposicion")
             if exp is not None:
-                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)   # manual (DirectShow / V4L2)
-                cap.set(cv2.CAP_PROP_EXPOSURE, float(exp))
+                fijar_exposicion(cap, exp)
         except Exception:
             pass
         for _ in range(15):                         # algunas cámaras tardan en dar el primer frame
@@ -1976,12 +2424,96 @@ class MotorVision(threading.Thread):
         if (buscada and not encontrada and self.cfg.get("indice_camara") is None) or idx != idx_buscado:
             self._emitir("estado", f"No encontré la cámara {buscada or idx_buscado}; uso {self.clave_camara}.", True)
         self.orientacion = self._orientacion_inicial(encontrada)
-        print("Cámara abierta: %s (índice %d, %s%s): %dx%d a %.0f fps (formato %s, exposición %s) · orientación: %s" % (
+        print("Cámara abierta: %s (índice %d, %s%s): %dx%d a %.0f fps (formato %s, exposición %s%s) · orientación: %s" % (
             self.clave_camara, idx, nombre_b, ", MJPG pedido" if mjpg else "",
             cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT),
             cap.get(cv2.CAP_PROP_FPS), fourcc_texto(cap),
-            "automática" if self.cfg.get("exposicion") is None else self.cfg.get("exposicion"), self.orientacion))
+            "automática" if self.cfg.get("exposicion") is None else self.cfg.get("exposicion"),
+            "; luz automática" if self.luz.activo else "", self.orientacion))
         return cap
+
+    # ---- luz (exposición + brillo/contraste) ----
+    def _iniciar_luz(self, cap):
+        """Punto de partida de la exposición: la última estable de esta cámara (en esta sesión
+        del programa), la de la configuración, la que tenga el driver o la de defecto."""
+        luz = self.luz
+        if not (luz.activo and luz.controla_camara):
+            return
+        luz.tope_fps = _TOPE_FPS_APRENDIDO.get(self.clave_camara, luz.tope_fps)
+        inicial = _EXPOSICION_APRENDIDA.get(self.clave_camara)
+        if inicial is None and luz.plausible(self.cfg.get("exposicion")):
+            inicial = float(self.cfg["exposicion"])
+        if inicial is None:
+            try:
+                leida = cap.get(cv2.CAP_PROP_EXPOSURE)
+            except Exception:
+                leida = None
+            if luz.plausible(leida) and (luz.escala != "log2" or leida != 0):
+                inicial = leida
+        luz.iniciar(inicial)
+
+    def _roi_luz(self, frame):
+        """Zona donde medir la luz, en px de la imagen tal cual llega: la placa (registro o
+        esquinas guardadas) si se conoce y la imagen es de la resolución normal; si no, None
+        (el centro de la imagen)."""
+        h, w = frame.shape[:2]
+        if self._res_normal != (w, h):
+            return None
+        if self.registro is not None:
+            esq = self.registro.esquinas_px()
+        elif self.esquinas is not None:
+            esq = self.esquinas
+        else:
+            return None
+        try:
+            p = _aplicar_h(np.linalg.inv(matriz_orientacion(self.orientacion, w, h)), esq)
+        except Exception:
+            return None
+        x0, y0 = p.min(axis=0)
+        x1, y1 = p.max(axis=0)
+        if x1 - x0 < 32 or y1 - y0 < 32:
+            return None
+        return int(x0), int(y0), int(math.ceil(x1)), int(math.ceil(y1))
+
+    def _ajustar_luz(self, frame):
+        luz = self.luz
+        if self._luz_pedida is not None:
+            activo, self._luz_pedida = self._luz_pedida, None
+            if activo and not luz.activo:
+                luz.set_activo(True)
+                luz.controla_camara = bool(self.cfg.get("luz_controla_camara", True))
+                self._iniciar_luz(None)            # sin leer la cámara: la está leyendo Captura
+                print("Luz automática activada.")
+            elif not activo and luz.activo:
+                controlaba = luz.controlando
+                luz.set_activo(False)
+                if controlaba and self.captura is not None:
+                    exp = self.cfg.get("exposicion")       # la de siempre (fija o la del driver)
+                    self.captura.pedir_exposicion(float(exp) if luz.plausible(exp) else None)
+                print("Luz automática desactivada.")
+        if not luz.activo:
+            return frame
+        # Los fps solo se comparan a la resolución normal (la del QR da menos fps por sí sola).
+        n = self.captura.n if (self.captura is not None and self._res_normal == (frame.shape[1], frame.shape[0])) else None
+        salida = luz.procesar(frame, self._roi_luz(frame), n)
+        pedido = luz.tomar_pedido()
+        if pedido is not None and self.captura is not None:
+            self.captura.pedir_exposicion(pedido[0])
+        if luz.listo and luz.controlando:
+            _EXPOSICION_APRENDIDA[self.clave_camara] = luz.valor
+        if luz.tope_fps is not None:
+            _TOPE_FPS_APRENDIDO[self.clave_camara] = luz.tope_fps
+        aviso = luz.tomar_aviso()
+        if aviso and self.modo in ("qr", "explorar") and self.cfg.get("avisar_luz", True):
+            if aviso == "oscuro":
+                texto = ("Hay poca luz sobre la gráfica y la cámara ya está al máximo. "
+                         "Si puedes, enciende una lámpara o acércala.")
+            else:
+                texto = ("Hay demasiada luz o un reflejo sobre la gráfica y la imagen se satura. "
+                         "Si puedes, apártala del sol directo o inclina la lámpara.")
+            print("Luz:", texto, "·", luz.resumen())
+            self._emitir("estado", texto, True)
+        return salida
 
     def _orientacion_inicial(self, camara_configurada):
         """1) la guardada para esta cámara; 2) la clave antigua 'voltear' si se fijó a mano;
@@ -2143,7 +2675,7 @@ class MotorVision(threading.Thread):
                     break
                 continue
             vistos += 1
-            self._enviar_frame(self._voltear(f))       # que el video no se congele mientras tanto
+            self._enviar_frame(self._voltear(self.luz.aplicar(f)))   # que el video no se congele mientras tanto
             if vistos <= saltar:                       # los primeros, con exposición y enfoque aún moviéndose
                 continue
             res.append((time.time(), f))
@@ -2595,8 +3127,10 @@ class MotorVision(threading.Thread):
     def _paso_explorar(self, crudo):
         qr_px = None
         self._n_explorar += 1
-        # La comprobación al empezar espera ~1 s: la cámara aún ajusta exposición y enfoque.
-        comprobar = self._comprobar_placa and self.datos is not None and self._n_explorar >= 20
+        # La comprobación al empezar espera ~1 s: la cámara aún ajusta exposición y enfoque
+        # (y, con la luz automática, hasta que la exposición se asiente; como mucho ~4 s).
+        comprobar = (self._comprobar_placa and self.datos is not None and self._n_explorar >= 20
+                     and (self.luz.listo or self._n_explorar >= 90))
         if self._autodetectar or (comprobar and self.cfg.get("autodetectar_al_empezar", True)):
             # Tecla A (o al empezar): si el QR de la placa se ve, primero se endereza la
             # imagen con él; sus esquinas sirven además para comprobar el registro.
@@ -2645,9 +3179,9 @@ class MotorVision(threading.Thread):
 
         r = self.medidor.contar(self.captura.n if self.captura else 0, self.detector.ms_ultimo)
         if r and self.cfg.get("depurar_vision", True):
-            print("Visión: cámara %.1f fps · proceso %.1f fps · modelo de la mano %s ms%s" % (
+            print("Visión: cámara %.1f fps · proceso %.1f fps · modelo de la mano %s ms%s%s" % (
                 r["fps_camara"], r["fps_proceso"], "?" if r["ms_mano"] is None else "%.0f" % r["ms_mano"],
-                " (recortado a la placa)" if roi else ""))
+                " (recortado a la placa)" if roi else "", (" · " + self.luz.resumen()) if self.luz.activo else ""))
         self._seguir_placa(limpio, w, h)
         if time.time() - self.t_mano > 10:
             self._hablar_guia("No veo tu mano. Colócala frente a la cámara, sobre la gráfica.", cada=15)
@@ -2667,6 +3201,7 @@ class MotorVision(threading.Thread):
         captura = Captura(cap, self._mjpg)
         self.captura = captura
         self._res_pedida, self._t_res = None, 0.0
+        self._iniciar_luz(cap)
         captura.start()
         n = 0
         try:
@@ -2679,7 +3214,7 @@ class MotorVision(threading.Thread):
                     continue
                 try:
                     if not self._ajustar_resolucion(frame):
-                        self._enviar_frame(self._voltear(frame))      # aún llega la resolución del QR
+                        self._enviar_frame(self._voltear(self.luz.aplicar(frame)))   # aún llega la del QR
                         continue
                     self._dim_raw = (frame.shape[1], frame.shape[0])
                     if self._orient_pedida is not None:
@@ -2688,6 +3223,7 @@ class MotorVision(threading.Thread):
                     if self.modo == "qr" and not self._sondeado:
                         self._sondear_modo_qr()            # elige la resolución para el QR (una vez)
                         continue
+                    frame = self._ajustar_luz(frame)       # exposición + brillo/contraste
                     if self.modo == "qr":
                         frame = self._paso_qr(frame)
                     elif self.modo == "explorar":

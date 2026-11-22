@@ -1,0 +1,16 @@
+Instalador del Explorador de gráficas · 2026-11-17 11:24 · Python 3.13.12 · C:\Users\vnrg2\AppData\Local\Programs\Python\Python313\python.exe
+Instalando el Explorador de gráficas. No cierres esta ventana.
+> C:\Users\vnrg2\AppData\Local\Programs\Python\Python313\python.exe -m pip --version
+pip 26.2.1 from C:\Users\vnrg2\AppData\Local\Programs\Python\Python313\Lib\site-packages\pip (python 3.13)
+
+Instalando las partes del programa. Puede tardar varios minutos; te aviso al terminar.
+> C:\Users\vnrg2\AppData\Local\Programs\Python\Python313\python.exe -m pip install -q --disable-pip-version-check --progress-bar off -r C:\Users\vnrg2\OneDrive\Escritorio\Ing Biomed UPCH-PUCP\Ciclo 2026-2\1IBM15 - Proyectos de Biodiseño 2 (07B1)\Avances Prototipo\Exploracion - Optimizacion 5\requirements.txt
+Comprobando que todo se pueda cargar.
+> C:\Users\vnrg2\AppData\Local\Programs\Python\Python313\python.exe -c import tkinter, cv2, numpy, mediapipe, pyttsx3; print('Todo se carga: OpenCV', cv2.__version__, '· mediapipe', mediapipe.__version__)
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1794932659.569039    5668 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1794932662.556803    5668 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+Todo se carga: OpenCV 4.13.0 � mediapipe 1.1.0
+Creando el acceso directo en el escritorio y en el menú Inicio.
+Instalación terminada.

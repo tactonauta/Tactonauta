@@ -54,6 +54,7 @@ Ejemplos
   python medir_metricas.py reporte
   python medir_metricas.py fps                     (¿por qué la cámara da 15 fps?)
   python medir_metricas.py camara --placa salmon_g2 --camara 1      (forzar la cámara número 1)
+  python medir_metricas.py camara --placa salmon_g2 --luz fija      (comparar sin la luz automática)
 
 Teclas (ventana "Medir metricas")
 --------------------------------
@@ -85,8 +86,9 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 if AQUI not in sys.path:
     sys.path.insert(0, AQUI)
 CARPETA_METRICAS = os.path.join(AQUI, "metricas")
-VERSION = "1.2 · 2026-11-05"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
+VERSION = "1.3 · 2026-11-10"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
                                   # 1.2: pruebas de la Persona B con interaccion.Interaccion (mm)
+                                  # 1.3: luz automática (vision.AutoLuz) como la aplicación; --luz fija
 TIPOS_DATOS = ("punto", "curva", "tramo", "barra")
 VENTANA = "Medir metricas"
 
@@ -1096,14 +1098,19 @@ def abrir_camara(cfg, voz, pedida=None, intentos=6, espera=1.0):
 
 
 class SesionCamara:
-    """Abre la cámara de la placa con los ajustes del explorador y su orientación guardada."""
+    """Abre la cámara de la placa con los ajustes del explorador y su orientación guardada.
+    Con "autoajuste_luz" (o --luz auto) corrige la luz como la aplicación: exposición de la
+    cámara y brillo/contraste, midiendo la placa (esquinas guardadas) o el centro."""
 
     def __init__(self, cfg, voz, orientacion=None, camara=None):
         self.motor, cap, self.nombres = abrir_camara(cfg, voz, camara)
         if orientacion:
             self.motor.orientacion = orientacion
         self.cap = cap
+        self.luz = self.motor.luz
+        self.motor._iniciar_luz(cap)
         self.captura = eg.Captura(cap)
+        self.motor.captura = self.captura
         self.captura.start()
         self.n = 0
 
@@ -1116,6 +1123,9 @@ class SesionCamara:
         f, self.n = self.captura.esperar(self.n, timeout)
         if f is None:
             return None, None
+        if self.motor._res_normal is None:
+            self.motor._res_normal = (f.shape[1], f.shape[0])
+        f = self.motor._ajustar_luz(f)
         return f, eg.aplicar_orientacion(f, self.motor.orientacion)
 
     def cerrar(self):
@@ -1184,6 +1194,7 @@ class Contexto:
              "config": {k: self.cfg.get(k) for k in ("hoja", "distancia_pinza", "radio_punto", "radio_linea",
                                                      "radio_eje", "radio_texto", "resolucion", "confianza_mano",
                                                      "esquinas_placa_px", "registro_origen", "exposicion",
+                                                     "autoajuste_luz", "exposicion_min", "exposicion_max",
                                                      "mano_recorte_placa", "mano_lado_max_px")},
              "hoja_usada": list(self.hoja),
              "registro_usado": {"origen": self.origen_registro,
@@ -1584,6 +1595,7 @@ def prueba_mano(ctx, segundos=20.0):
          "umbral_pinza_px": ctx.cfg["distancia_pinza"],
          "recorte_a_placa": roi is not None, "roi_px": list(roi) if roi else None,
          "camara_formato": eg.fourcc_texto(ctx.sesion.cap), "exposicion": ctx.cfg.get("exposicion"),
+         "luz": ctx.sesion.luz.resumen() if ctx.sesion.luz.activo else "fija",
          "mano_lado_max_px": ctx.cfg.get("mano_lado_max_px") or 0}
     if fps_cap and fps_cap < 20:
         m["aviso_fps"] = ("la cámara entrega menos de 20 fps: probar \"exposicion\" fija (p. ej. -6) o más luz; "
@@ -2353,6 +2365,8 @@ PRUEBAS = ("hoja", "qr", "registro", "mano", "objetivos", "falsos")
 
 def preparar_camara(args):
     cfg = eg.cargar_config()
+    if getattr(args, "luz", None):                 # --luz auto | fija: solo para esta medición
+        cfg["autoajuste_luz"] = args.luz == "auto"
     datos = cargar_datos(args.datos)
     voz = eg.Voz(cfg["velocidad_voz"], cfg.get("depurar_voz", False), cfg.get("voz", ""))
     try:
@@ -2607,6 +2621,8 @@ def construir_argumentos():
                    help="forzar la orientación de la imagen")
     c.add_argument("--camara", help="qué cámara usar: su número (0, 1...) o parte de su nombre; "
                                     "por defecto, nombre_camara de config_exploracion.json")
+    c.add_argument("--luz", choices=("auto", "fija"),
+                   help="luz automática (como la aplicación) o exposición fija; por defecto, la de la configuración")
 
     t = sub.add_parser("tareas", help="preguntas de comprensión con exploración real y SUS")
     comunes(t)
@@ -2616,6 +2632,7 @@ def construir_argumentos():
     t.add_argument("--segundos-qr", type=float, default=15.0)
     t.add_argument("--orientacion", choices=sorted(eg.ORIENTACIONES) if eg else None)
     t.add_argument("--camara", help="número o parte del nombre de la cámara")
+    t.add_argument("--luz", choices=("auto", "fija"))
 
     i = sub.add_parser("imagen", help="analizar una foto o captura guardada")
     comunes(i)
