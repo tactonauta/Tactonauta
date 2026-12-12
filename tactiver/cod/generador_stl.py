@@ -63,7 +63,7 @@ from braille import (BRAILLE, CELDA_PITCH, DIAM_PUNTO_BRAILLE, ESPACIADO_BRAILLE
 BASE_THICKNESS = 1.5
 CLEARANCE_BRAILLE = 9.5
 RELIEVE_EJE = 1.0
-RELIEVE_LINEA = 1.6
+RELIEVE_LINEA = 1.1
 DIAM_LINEA = 2.0
 # QR en relieve (esquina superior izquierda): identifica la lámina con el
 # CÓDIGO de sus datos ("54D7E01D5C"), no con el enlace completo: el modo
