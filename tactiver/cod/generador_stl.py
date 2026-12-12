@@ -658,7 +658,7 @@ def _malla_de(pieza):
             DIAM_PUNTO_BRAILLE / 2,
             cx=pieza["x"],
             cy=pieza["y"],
-            cz=BASE_THICKNESS
+            cz=BASE_THICKNESS + 0.8 - DIAM_PUNTO_BRAILLE / 2
         )
 
     if pieza["t"] == "s":
