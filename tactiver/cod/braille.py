@@ -17,7 +17,7 @@ import unicodedata
 # ============================================================
 
 ESPACIADO_BRAILLE = 2.4     # entre centros de dos puntos de la misma celda
-DIAM_PUNTO_BRAILLE = 1.5
+DIAM_PUNTO_BRAILLE = 1.7
 CELDA_PITCH = 6.2           # entre centros de dos celdas seguidas
 
 
