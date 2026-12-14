@@ -1642,7 +1642,7 @@ class Superposicion:
         if self.placa is not None:
             cv2.polylines(frame, [self.placa], True, COLOR_PLACA, 1)
         for e in self.elementos:                                  # textos y leyendas: gris fino
-            if e["tipo"] in ("punto", "curva", "tramo", "eje"):
+            if e["tipo"] in ("punto", "curva", "tramo", "eje", "barra"):
                 continue
             g = self.geo[e["id"]]
             if g[0] == "punto":
@@ -1656,8 +1656,8 @@ class Superposicion:
                 if e["corto"] in ("Eje horizontal", "Eje vertical") and g[0] == "segmento":
                     cv2.putText(frame, "X" if e["corto"] == "Eje horizontal" else "Y",
                                 (g[2][0] + 6, g[2][1] + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, COLOR_EJE, 2)
-        for e in self.elementos:                                  # curvas: un color por serie
-            if e["tipo"] in ("curva", "tramo"):
+        for e in self.elementos:                                  # barras y curvas: un color por serie
+            if e["tipo"] in ("curva", "tramo", "barra"):
                 self._trazar(frame, self.geo[e["id"]], self.colores.get(e["serie"], COLORES_SERIE[0]), 2)
         for e in self.elementos:                                  # puntos en rojo
             if e["tipo"] == "punto":

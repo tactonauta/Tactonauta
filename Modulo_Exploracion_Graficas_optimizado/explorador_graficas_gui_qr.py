@@ -45,6 +45,12 @@ Una fila por elemento de la lámina táctil; coordenadas en milímetros sobre la
    si es una línea, recuadro si tiene alto y ancho). Con la pinza encima se lee la
    columna "texto". Si hay varios cerca: punto > curva; ejes, textos y leyendas ganan
    solo si están claramente más cerca que el dato (ver interaccion.py).
+ · Gráficos de barras: se reconocen por la descripción ("gráfico de barras") o por filas
+   "barra" con su recuadro. Si traen una fila "punto" en la punta de cada barra (como los
+   de tactonauta), cada punta se convierte en una barra desde la línea base (valor 0) hasta
+   la punta; con la pinza encima se dice "serie. categoría: valor" con el valor exacto.
+   Las "curvas" entre puntas se quitan (no están impresas). Varias series en la misma
+   categoría: una al lado de otra o superpuestas ("barras_disposicion"). Ver probar_barras.py.
  · La hoja calibrada (o autodetectada) son las esquinas de la placa.
  · Sigue funcionando el formato anterior (# titulo..., etiqueta,x,y,valor,info).
 
@@ -205,6 +211,13 @@ CONFIG_DEFECTO = {
     "luz_correccion": 1.0,             # fuerza del brillo/contraste por software (0 = nada, 1 = todo)
     "luz_ganancia_max": 2.2,           # cuánto puede estirar el contraste como máximo (más = más ruido)
     "avisar_luz": True,                # decir si hay demasiada o muy poca luz para compensarla
+    # --- Gráficos de barras ---
+    "tipo_grafica": "auto",            # auto (lo dice la descripción: "gráfico de barras") | barras | lineas
+    "barras_disposicion": "auto",      # barras de varias series en el mismo sitio del CSV: auto = lado_a_lado
+                                       # (una al lado de otra, en el orden de las series, como las imprime
+                                       # Puntito) | superpuestas
+    "ancho_barra_mm": None,            # None = el mismo cálculo que Puntito (hasta 10 mm, 1 mm entre series)
+    "barras_tendencias": False,        # las "curvas" entre puntas de barras no están impresas: no se tocan
     # --- Lectura del QR (F3) con zoom a la esquina de la placa ---
     "textos_cortos": True,
     "qr_url_base": "https://tactonauta.onrender.com/q/",   # un QR con SOLO el código (p. ej. 54D7E01D5C)
@@ -247,6 +260,8 @@ def cargar_config():
     except (OSError, ValueError):
         pass
     AJUSTES_CARGA["textos_cortos"] = bool(cfg.get("textos_cortos", True))
+    for clave in ("tipo_grafica", "barras_disposicion", "ancho_barra_mm", "barras_tendencias"):
+        AJUSTES_CARGA[clave] = cfg.get(clave, AJUSTES_CARGA[clave])
     if cfg.get("qr_url_base"):
         AJUSTES_CARGA["qr_url_base"] = str(cfg["qr_url_base"])
     return cfg
@@ -768,6 +783,8 @@ class DatosGrafica:
         self.recorte_mm = 0.0
         self.disposicion = ""             # p. ej. "gráfico arriba y leyenda abajo"
         self.series = {}                  # nombre -> textura
+        self.tipo_grafica = "lineas"      # "lineas" | "barras"
+        self.barras_info = ""             # gráficos de barras: cómo están las barras (se lee al empezar)
         self.elementos = []
         self.resumen_fijo = ""            # formato clásico: resumen ya calculado
         self.origen = ""                  # "descarga" | "copia local" | "archivo local"
@@ -779,10 +796,11 @@ class DatosGrafica:
 
     def resumen_corto(self):
         """Para el aviso de 'enlace válido' / 'gráfica cargada'."""
-        n = self.contar("punto")
+        cosa = "barras" if self.tipo_grafica == "barras" else "puntos"
+        n = self.contar("barra" if self.tipo_grafica == "barras" else "punto")
         if len(self.series) > 1:
-            return f"{self.titulo}, con {len(self.series)} series y {n} puntos"
-        return f"{self.titulo}, con {n} puntos"
+            return f"{self.titulo}, con {len(self.series)} series y {n} {cosa}"
+        return f"{self.titulo}, con {n} {cosa}"
 
     def orientacion(self):
         """Cómo colocar la placa: tamaño, esquina recortada y disposición."""
@@ -802,8 +820,11 @@ class DatosGrafica:
         partes = [self.orientacion()]
         if self.descripcion:
             partes.append(self.descripcion)
+        elif self.tipo_grafica == "barras":
+            partes.append(f"{self.titulo}. Tiene {self.contar('barra')} barras.")
         else:
             partes.append(f"{self.titulo}. Tiene {self.contar('punto')} puntos.")
+        partes.append(self.barras_info)
         return " ".join(p for p in partes if p)
 
 
@@ -821,11 +842,14 @@ def _num(s):
 _RE_MARCA = re.compile(r"^\s*eje\s+(vertical|horizontal|x|y)\s*(\(.*\))?\s*:\s*(.+?)\s*\.?\s*$", re.I)
 _RE_NUMERO = re.compile(r"^[-+−]?\d[\d.,\s]*%?$")
 _RE_CATEGORIA = re.compile(r"^\s*categor[ií]a\s*,?\s*abreviad[oa]\s+con\s+la\s+letra\s+(\S+?)\s*:\s*(.+?)\s*\.?\s*$", re.I)
+# Redacción de los gráficos de barras: "Letra A, categoría del eje horizontal: América Latina."
+_RE_CATEGORIA_LETRA = re.compile(r"^\s*letra\s+(\S+?)\s*,\s*categor[ií]a(?:\s+del\s+eje\s+\w+)?\s*:\s*(.+?)\s*\.?\s*$", re.I)
 
 
 def texto_para_voz(tipo, texto):
     """Reordena los textos de marcas ("Eje vertical (...): 20." → "20. Marca del eje vertical.")
-    y de categorías abreviadas ("Categoría, abreviado con la letra A: Ene." → "Ene. Letra A.").
+    y de categorías abreviadas ("Categoría, abreviado con la letra A: Ene." o "Letra A, categoría
+    del eje horizontal: Ene." → "Ene. Letra A.").
     Los demás textos no cambian. Se desactiva con "textos_cortos": false (configuración)."""
     if tipo != "texto" or not texto or not AJUSTES_CARGA.get("textos_cortos", True):
         return texto
@@ -836,12 +860,17 @@ def texto_para_voz(tipo, texto):
     m = _RE_CATEGORIA.match(texto)
     if m:
         return f"{m.group(2)}. Letra {m.group(1)}."
+    m = _RE_CATEGORIA_LETRA.match(texto)
+    if m:
+        return f"{m.group(2)}. Letra {m.group(1)}."
     return texto
 
 
 # Ajustes que usan las funciones de carga (las llama también medir_metricas.py); cargar_config()
 # los actualiza con la configuración.
-AJUSTES_CARGA = {"textos_cortos": True, "qr_url_base": "https://tactonauta.onrender.com/q/"}
+AJUSTES_CARGA = {"textos_cortos": True, "qr_url_base": "https://tactonauta.onrender.com/q/",
+                 "tipo_grafica": "auto", "barras_disposicion": "auto", "ancho_barra_mm": None,
+                 "barras_tendencias": False}
 
 
 def interpretar_csv(texto):
@@ -957,6 +986,7 @@ def _interpretar_handtracking(filas, meta):
             crudos.append({"tipo": tipo, "id": campo(fila, "id"), "serie": campo(fila, "serie"),
                            "x1": x1, "y1": y1, "x2": x2, "y2": y2, "texto": texto,
                            "tendencia": campo(fila, "tendencia"),
+                           "valor_x": numero(fila, "valor_x", nfila),
                            "valor_y": numero(fila, "valor_y", nfila), "nfila": nfila})
             if len(crudos) > MAX_ELEMENTOS:
                 raise ErrorDatos(f"El archivo tiene más de {MAX_ELEMENTOS} elementos; "
@@ -1024,13 +1054,182 @@ def _interpretar_handtracking(filas, meta):
                 corto = "Eje vertical"
         d.elementos.append({"id": ident, "tipo": tipo, "serie": c["serie"], "forma": forma,
                             "x1": x1, "y1": y1, "x2": x2, "y2": y2, "texto": texto, "corto": corto,
-                            "tendencia": c["tendencia"]})
+                            "tendencia": c["tendencia"], "valor": c["valor_y"], "valor_x": c["valor_x"],
+                            "texto_csv": c["texto"]})
         if c["serie"] and c["serie"] not in d.series and tipo in ("punto", "curva", "tramo", "barra"):
             d.series[c["serie"]] = ""
 
     d.descripcion = " ".join(descripciones)
     d.titulo = (meta.get("titulo") or titulo or _titulo_de(d.descripcion) or d.titulo)
+    if _es_de_barras(d, meta):
+        _convertir_a_barras(d)
     return d
+
+
+# ------------------------------------------------------------
+# Gráficos de barras
+# ------------------------------------------------------------
+# El CSV de un gráfico de barras puede traer:
+#   · filas "barra" con su recuadro (x1,y1 → x2,y2): se usan tal cual;
+#   · o, como los que genera tactonauta, una fila "punto" en la punta de cada barra (con su
+#     valor) y "curvas" entre puntas. Entonces cada punta se convierte en una barra: un
+#     recuadro desde la línea base (valor 0, sacada del ajuste valor → posición de las puntas,
+#     o del eje) hasta la punta, del ancho que dejan las categorías. Las "curvas" entre puntas
+#     no están impresas en un gráfico de barras: se quitan (salvo "barras_tendencias").
+# Si varias series tienen la punta en el mismo sitio, "barras_disposicion" dice cómo están
+# impresas: una al lado de otra (por defecto) o superpuestas.
+# Medidas de las barras en las láminas de Puntito (tactiver/cod/generador_stl.py).
+BARRA_ANCHO_MAX, BARRA_HUECO_MIN, BARRA_HUECO_MAX, BARRA_ENTRE_SERIES = 10.0, 3.0, 6.0, 1.0
+_RE_BARRAS = re.compile(r"\bde\s+barras\b|\bbarras\s+(agrupad|apilad|vertical|horizontal)")
+_RE_VALOR_FINAL = re.compile(r"^(?P<antes>.*?)\s*:\s*[-+−]?\d[\d.,]*\s*(?P<unidad>%?)\s*\.?\s*$")
+_RE_CATEGORIA_VOZ = re.compile(r"^\s*(.+?)\.\s*letra\s+(\S+?)\.?\s*$", re.I)
+
+
+def _es_de_barras(d, meta):
+    forzado = sin_acentos(str(meta.get("tipo_grafica") or AJUSTES_CARGA.get("tipo_grafica") or "auto")).lower()
+    if forzado.startswith("barra"):
+        return True
+    if forzado.startswith("linea"):
+        return False
+    if any(e["tipo"] == "barra" for e in d.elementos):
+        return True
+    return bool(_RE_BARRAS.search(sin_acentos(" ".join((d.descripcion, d.titulo, d.disposicion))).lower()))
+
+
+def _recta(vs, ps):
+    """Ajuste p = a + b·v por mínimos cuadrados: (a, b, error medio en mm) o None."""
+    n = len(vs)
+    if n < 2:
+        return None
+    mv, mp = sum(vs) / n, sum(ps) / n
+    sxx = sum((v - mv) ** 2 for v in vs)
+    if sxx < 1e-12:
+        return None
+    b = sum((v - mv) * (p - mp) for v, p in zip(vs, ps)) / sxx
+    a = mp - b * mv
+    return a, b, math.sqrt(sum((p - (a + b * v)) ** 2 for v, p in zip(vs, ps)) / n)
+
+
+def _agrupar(valores, tol):
+    """Agrupa posiciones cercanas (a menos de 'tol'): lista de centros, ordenada."""
+    centros = []
+    for v in sorted(valores):
+        if centros and v - centros[-1][-1] <= tol:
+            centros[-1].append(v)
+        else:
+            centros.append([v])
+    return [sum(g) / len(g) for g in centros]
+
+
+def _convertir_a_barras(d):
+    d.tipo_grafica = "barras"
+    if not AJUSTES_CARGA.get("barras_tendencias"):
+        d.elementos = [e for e in d.elementos if e["tipo"] not in ("curva", "tramo")]
+    puntas = [e for e in d.elementos if e["tipo"] in ("punto", "barra") and e["forma"] != "rect"]
+    if not puntas:
+        return                                   # barras con su recuadro: nada que calcular
+    con_valor = [e for e in puntas if e.get("valor") is not None]
+    vs = [e["valor"] for e in con_valor]
+    ajuste_y = _recta(vs, [e["y1"] for e in con_valor])
+    ajuste_x = _recta(vs, [e["x1"] for e in con_valor])
+    bueno = lambda a: a is not None and abs(a[1]) > 1e-3 and a[2] <= 2.0      # noqa: E731
+    if bueno(ajuste_x) and (not bueno(ajuste_y) or ajuste_x[2] < ajuste_y[2]):
+        vertical, base = False, ajuste_x[0]       # barras horizontales: el valor crece en x
+    else:
+        vertical = True
+        base = ajuste_y[0] if bueno(ajuste_y) else None
+    if base is None:                              # sin ajuste: la línea del eje de las categorías
+        for e in d.elementos:
+            if e["tipo"] == "eje" and e["forma"] == "segmento":
+                if vertical and abs(e["y1"] - e["y2"]) < 1.0:
+                    base = e["y1"]
+                elif not vertical and abs(e["x1"] - e["x2"]) < 1.0:
+                    base = e["x1"]
+        if base is None:
+            base = max(e["y1"] for e in puntas) if vertical else min(e["x1"] for e in puntas)
+
+    original = {id(e): (e["x1"] if vertical else e["y1"]) for e in puntas}   # antes de mover nada
+    pos = lambda e: original[id(e)]                                           # noqa: E731
+    centros = _agrupar([pos(e) for e in puntas], 1.5)
+    separacion = min((b - a for a, b in zip(centros, centros[1:])), default=30.0)
+    orden_series = list(d.series) or sorted({e["serie"] for e in puntas})
+    en_mismo_sitio = any(len({e["serie"] for e in puntas if abs(pos(e) - c) <= 1.5}) > 1 for c in centros)
+    disp = str(AJUSTES_CARGA.get("barras_disposicion") or "auto").lower()
+    if not en_mismo_sitio:
+        disp = "separadas"                        # el CSV ya da la posición de cada barra
+    elif not disp.startswith("superpuesta"):
+        disp = "lado_a_lado"
+    series_con_barra = [s for s in orden_series if any(e["serie"] == s for e in puntas)]
+    series_con_barra += sorted({e["serie"] for e in puntas} - set(series_con_barra))
+    n_series = max(1, len(series_con_barra))
+    ancho = AJUSTES_CARGA.get("ancho_barra_mm")
+    try:
+        ancho = float(ancho) if ancho not in (None, "", "auto") else None
+    except (TypeError, ValueError):
+        ancho = None
+    hueco_series = BARRA_ENTRE_SERIES if (disp == "lado_a_lado" and n_series > 1) else 0.0
+    if ancho is not None and ancho > 0:
+        paso = ancho + hueco_series                # ancho indicado: el de cada barra
+    elif disp == "lado_a_lado" or disp == "separadas":
+        # Como generador_stl.py de Puntito: franja = separación entre categorías, hueco entre
+        # grupos de 3 a 6 mm (30 % de la franja), barras de hasta 10 mm y 1 mm entre las de un
+        # mismo grupo. Así coinciden con las impresas.
+        hueco = min(BARRA_HUECO_MAX, max(BARRA_HUECO_MIN, 0.3 * separacion))
+        paso = min(BARRA_ANCHO_MAX, (separacion - hueco) / (n_series if disp == "lado_a_lado" else 1))
+        ancho = paso - hueco_series
+    else:
+        ancho = paso = min(0.5 * separacion, 20.0)
+
+    # Nombres de las categorías, por si el texto de una punta no lo trae ("América Latina. Letra A.").
+    etiquetas = []
+    for e in d.elementos:
+        if e["tipo"] == "texto":
+            m = _RE_CATEGORIA_VOZ.match(e["texto"])
+            if m:
+                etiquetas.append(((e["x1"] + e["x2"]) / 2 if vertical else (e["y1"] + e["y2"]) / 2, m.group(1)))
+
+    for e in puntas:
+        centro = pos(e)
+        if disp == "lado_a_lado":
+            # La posición de cada serie dentro del grupo es fija (como en la lámina), aunque en
+            # alguna categoría falte el valor de otra serie.
+            i = series_con_barra.index(e["serie"])
+            centro += (i - (n_series - 1) / 2) * paso
+        punta = e["y1"] if vertical else e["x1"]
+        a, b = centro - ancho / 2, centro + ancho / 2
+        if vertical:
+            e["x1"], e["x2"], e["y1"], e["y2"] = a, b, min(punta, base), max(punta, base)
+        else:
+            e["x1"], e["x2"], e["y1"], e["y2"] = min(punta, base), max(punta, base), a, b
+        e["tipo"], e["forma"] = "barra", "rect"
+        e["largo"] = abs(punta - base)            # para elegir la más baja si se superponen
+        # Texto: el valor exacto (el del CSV suele venir redondeado: "4" por 4,2).
+        v = e.get("valor")
+        m = _RE_VALOR_FINAL.match(e.get("texto_csv") or "")
+        if v is not None and m:
+            e["texto"] = f"{m.group('antes')}: {fmt_num(v)}{m.group('unidad')}."
+        elif v is not None and not e.get("texto_csv"):
+            cerca = min(etiquetas, key=lambda t: abs(t[0] - pos(e)), default=None)
+            nombre = cerca[1] if cerca is not None and abs(cerca[0] - pos(e)) <= separacion / 2 else ""
+            e["texto"] = ". ".join(p for p in (e["serie"], f"{nombre}: {fmt_num(v)}" if nombre
+                                                else f"valor {fmt_num(v)}") if p) + "."
+        e["corto"] = e["texto"]
+
+    series_txt = series_con_barra
+    if len(series_txt) > 1 and disp == "lado_a_lado":
+        sentido = "de izquierda a derecha" if vertical else "de arriba abajo"
+        d.barras_info = (f"En cada categoría hay {len(series_txt)} barras, una al lado de la otra, {sentido}: "
+                         f"{', '.join(series_txt)}. Con la pinza sobre una barra se dice su serie, su categoría "
+                         "y su valor.")
+    elif len(series_txt) > 1 and disp == "superpuestas":
+        d.barras_info = (f"Las barras de las {len(series_txt)} series están en el mismo sitio, una delante de "
+                         "otra; donde se superponen se dice la más baja. Con la pinza sobre una barra se dice "
+                         "su serie, su categoría y su valor.")
+    else:
+        d.barras_info = "Con la pinza sobre una barra se dice su categoría y su valor."
+    print(f"Gráfico de barras: {len(puntas)} barras {'verticales' if vertical else 'horizontales'}, "
+          f"{disp.replace('_', ' ')}, ancho {fmt_num(round(ancho, 1))} mm, línea base en "
+          f"{fmt_num(round(base, 1))} mm.")
 
 
 # ------------------------------------------------------------

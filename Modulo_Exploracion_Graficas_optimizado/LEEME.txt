@@ -1,5 +1,9 @@
-EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 17 nov 2026 (JAWS, flechas y acceso directo)
-========================================================================================
+EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 6.1 · 13 dic 2026 (gráficos de barras)
+====================================================================================
+Cambios de la 6.1: las barras tienen las mismas medidas que en las láminas de Puntito
+(hasta 10 mm de ancho, 1 mm entre las series de una categoría); .gitignore para no subir
+los registros con datos del equipo; .gitattributes para que los .bat queden con fin de
+línea de Windows al bajarlos de GitHub.
 
 Archivos (todos en la MISMA carpeta)
   INSTALAR.bat                   instala todo y crea el acceso directo (Enter sobre él, una vez)
@@ -15,6 +19,8 @@ Archivos (todos en la MISMA carpeta)
   probar_interaccion.py          pruebas automáticas de la selección (deben dar 20 de 20)
   probar_luz.py                  pruebas de la luz automática con cámara simulada (72 de 72)
   probar_accesibilidad.py        pruebas de flechas, Enter, JAWS y arranque (41 de 41)
+  probar_barras.py               pruebas de los gráficos de barras (30 de 30)
+  datos_graficas/ejemplo_barras.csv  ejemplo con el formato del Gráfico I.15 (reconstruido)
   PROBAR_VOZ.bat / probar_voz.py si no se oye nada: dice 4 frases por 4 caminos y deja diagnostico_voz.txt
   requirements.txt               dependencias
   datos_graficas/                copias locales de gráficas (funciona sin internet)
@@ -48,6 +54,22 @@ Con JAWS
   "jaws_palabras_minuto": 260 (súbelo si tu JAWS habla rápido: el programa lo usa para
   saber cuándo terminó una frase y no pisarla).
 
+Gráficos de barras (nuevo)
+  Se reconocen solos si la descripción dice "gráfico de barras" (o con filas "barra").
+  Cada punta del CSV se convierte en una barra desde el valor 0 hasta la punta: con la pinza
+  en cualquier parte de la barra se dice "serie. categoría: valor", con el valor exacto
+  (4,2 aunque el CSV diga 4). Las "curvas" entre puntas no se tocan (no están impresas).
+  Al empezar se dice cómo están las barras de cada categoría. En el video, cada barra se
+  dibuja con el color de su serie: sirve para comprobar que coinciden con las impresas.
+  En config_exploracion.json:
+    "barras_disposicion": "auto" (= "lado_a_lado") | "superpuestas"
+        cuando el CSV pone las barras de varias series en el mismo sitio (como el I.15):
+        lado_a_lado = en el orden de las series, de izquierda a derecha;
+        superpuestas = una delante de otra; donde se tocan se dice la más baja.
+    "ancho_barra_mm": null (se calcula con la separación entre categorías) o el ancho real.
+    "tipo_grafica": "auto" | "barras" | "lineas"     "barras_tendencias": false
+    "radio_barra_mm": 3.0  (a cuántos mm del borde de una barra todavía se oye)
+
 Moverse
   Flechas arriba/abajo (o izquierda/derecha): botón anterior / siguiente, en las dos
   pestañas. Dice el nombre, si está disponible y la posición ("2 de 4").
@@ -72,7 +94,7 @@ Luz automática (nuevo, activada por defecto)
   "exposicion" (p. ej. -6) es ahora solo el punto de partida, y la que se usa con L apagada.
   Si ni así alcanza (sol directo, reflejo fuerte o casi a oscuras) lo dice con la voz.
   En la consola, cada 10 s: "luz: exposición -9 · media 131 · quemado 0.0% · contraste x1.68".
-  Para comparar con la exposición fija:  py medir_metricas.py camara --placa ... --luz fija
+  Para comparar con la exposición fija:  py medir_metricas.py camara --placa ... --modo-luz fija
 
 Si con F5 la página no carga en el celular
   1. Pulsa "Permitir en el firewall" y acepta el aviso de Windows (una sola vez).
@@ -86,5 +108,6 @@ Comprobar
   py probar_interaccion.py          → 20 de 20 pruebas correctas
   py probar_luz.py                  → 72 de 72 pruebas correctas (exposición y brillo con luz de casa, aula y sol)
   py probar_accesibilidad.py        → 41 de 41 pruebas correctas (flechas, Enter, JAWS simulado, arranque)
+  py probar_barras.py               → 30 de 30 pruebas correctas (gráficos de barras)
   py simular_vision.py              → autodetección y QR simulados
   py medir_metricas.py fps          → fps reales de la cámara y qué configurar

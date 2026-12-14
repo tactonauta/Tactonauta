@@ -54,7 +54,7 @@ Ejemplos
   python medir_metricas.py reporte
   python medir_metricas.py fps                     (¿por qué la cámara da 15 fps?)
   python medir_metricas.py camara --placa salmon_g2 --camara 1      (forzar la cámara número 1)
-  python medir_metricas.py camara --placa salmon_g2 --luz fija      (comparar sin la luz automática)
+  python medir_metricas.py camara --placa salmon_g2 --modo-luz fija (comparar sin la luz automática)
 
 Teclas (ventana "Medir metricas")
 --------------------------------
@@ -86,9 +86,10 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 if AQUI not in sys.path:
     sys.path.insert(0, AQUI)
 CARPETA_METRICAS = os.path.join(AQUI, "metricas")
-VERSION = "1.3 · 2026-11-10"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
+VERSION = "1.4 · 2026-12-13"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
                                   # 1.2: pruebas de la Persona B con interaccion.Interaccion (mm)
-                                  # 1.3: luz automática (vision.AutoLuz) como la aplicación; --luz fija
+                                  # 1.3: luz automática (vision.AutoLuz) como la aplicación; --modo-luz fija
+                                  # 1.4: gráficos de barras; arreglado el choque de --luz (1.3 no arrancaba)
 TIPOS_DATOS = ("punto", "curva", "tramo", "barra")
 VENTANA = "Medir metricas"
 
@@ -1099,7 +1100,7 @@ def abrir_camara(cfg, voz, pedida=None, intentos=6, espera=1.0):
 
 class SesionCamara:
     """Abre la cámara de la placa con los ajustes del explorador y su orientación guardada.
-    Con "autoajuste_luz" (o --luz auto) corrige la luz como la aplicación: exposición de la
+    Con "autoajuste_luz" (o --modo-luz auto) corrige la luz como la aplicación: exposición de la
     cámara y brillo/contraste, midiendo la placa (esquinas guardadas) o el centro."""
 
     def __init__(self, cfg, voz, orientacion=None, camara=None):
@@ -2302,7 +2303,12 @@ def modo_geometria(args):
     ctx.guardar("geometria", r)
     rm = r["radios_mm"]
     pp = r["pinza_palma"]
-    print(f"\nRadios en la placa: punto {rm['punto_config']:.1f} mm (efectivo mín. {rm['punto_efectivo_min']:.1f}), "
+    if datos.tipo_grafica == "barras":
+        print(f"\nGráfico de barras: {datos.contar('barra')} barras (se seleccionan con la yema encima o a menos de "
+              f"{float(cfg.get('radio_barra_mm', 3.0)):.1f} mm de su borde).")
+    efectivo = rm.get("punto_efectivo_min")
+    print(f"\nRadios en la placa: punto {rm['punto_config']:.1f} mm "
+          f"(efectivo mín. {'-' if efectivo is None else f'{efectivo:.1f}'}), "
           f"línea {rm['linea']:.1f} mm, eje {rm['eje']:.1f} mm, texto {rm['texto']:.1f} mm · "
           f"pinza: cierra a {pp['cerrar']:.2f} y abre a {pp['abrir']:.2f} × palma")
     print(f"Cruces: {r['n_cruces']} · huecos: {r['n_huecos']} · separación mínima entre series: "
@@ -2365,8 +2371,8 @@ PRUEBAS = ("hoja", "qr", "registro", "mano", "objetivos", "falsos")
 
 def preparar_camara(args):
     cfg = eg.cargar_config()
-    if getattr(args, "luz", None):                 # --luz auto | fija: solo para esta medición
-        cfg["autoajuste_luz"] = args.luz == "auto"
+    if getattr(args, "modo_luz", None):            # --modo-luz auto | fija: solo para esta medición
+        cfg["autoajuste_luz"] = args.modo_luz == "auto"
     datos = cargar_datos(args.datos)
     voz = eg.Voz(cfg["velocidad_voz"], cfg.get("depurar_voz", False), cfg.get("voz", ""))
     try:
@@ -2621,7 +2627,7 @@ def construir_argumentos():
                    help="forzar la orientación de la imagen")
     c.add_argument("--camara", help="qué cámara usar: su número (0, 1...) o parte de su nombre; "
                                     "por defecto, nombre_camara de config_exploracion.json")
-    c.add_argument("--luz", choices=("auto", "fija"),
+    c.add_argument("--modo-luz", choices=("auto", "fija"),
                    help="luz automática (como la aplicación) o exposición fija; por defecto, la de la configuración")
 
     t = sub.add_parser("tareas", help="preguntas de comprensión con exploración real y SUS")
@@ -2632,7 +2638,7 @@ def construir_argumentos():
     t.add_argument("--segundos-qr", type=float, default=15.0)
     t.add_argument("--orientacion", choices=sorted(eg.ORIENTACIONES) if eg else None)
     t.add_argument("--camara", help="número o parte del nombre de la cámara")
-    t.add_argument("--luz", choices=("auto", "fija"))
+    t.add_argument("--modo-luz", choices=("auto", "fija"))
 
     i = sub.add_parser("imagen", help="analizar una foto o captura guardada")
     comunes(i)

@@ -18,6 +18,7 @@ Cada frame pasa por estos pasos:
                    en movimiento casi no retrasa.
     3. Búsqueda    elementos al alcance (cada uno con su radio en mm):
                      · datos: punto > curva/tramo/barra, y a igualdad el más cercano;
+                       dentro de una barra gana ella (y, si hay varias superpuestas, la más baja);
                      · ejes, textos y leyendas compiten por distancia y solo le ganan a
                        un dato si están claramente más cerca (margen_resto_mm). Así un
                        eje deja de quedar tapado por la curva o el punto que pasa cerca;
@@ -59,6 +60,7 @@ DEFECTO = {
     "radio_linea_mm": 8.0,
     "radio_eje_mm": 7.0,            # compite por distancia con los textos de las marcas, que van al lado
     "radio_texto_mm": 7.0,
+    "radio_barra_mm": 3.0,          # una barra se oye con la yema encima o a menos de esto de su borde
     # (valores elegidos con el análisis sin cámara de medir_metricas.py, modo geometria,
     #  sobre las gráficas 1 y 2: ver respaldo_antes_parte_B/ para la versión anterior)
     "margen_resto_mm": 3.0,         # cuánto más cerca debe estar un eje/texto para ganarle a un dato
@@ -250,6 +252,16 @@ class Interaccion:
         Con 'ventaja_punto_mm' (prioridad suave) todos los datos comparten prioridad y un punto
         cuenta como si estuviera esa distancia más cerca: gana a la curva que pasa por él, pero
         no a la línea de otra serie que el dedo está tocando a unos mm de él."""
+        if e["tipo"] == "barra" and e["forma"] == "rect":
+            # Dentro de una barra gana a todo lo demás; dentro de varias (barras superpuestas)
+            # gana la más baja, que es la que queda delante. (d puede ser un array: medir_metricas
+            # calcula así el mapa de selección entero.)
+            dentro = -50.0 + 0.01 * e.get("largo", abs(e["y2"] - e["y1"]))
+            if hasattr(d, "shape"):
+                import numpy as np
+                return 0, np.where(d <= 0, dentro, d)
+            if d <= 0:
+                return 0, dentro
         ventaja = self.c("ventaja_punto_mm")
         if ventaja is None:
             return PRIORIDAD.get(e["tipo"], PRIORIDAD_RESTO), d
@@ -300,12 +312,16 @@ class Interaccion:
         if self._en_mm:
             r_pt, r_min = self._mm("radio_punto_mm"), self._mm("radio_punto_min_mm")
             r_lin, r_eje, r_txt = self._mm("radio_linea_mm"), self._mm("radio_eje_mm"), self._mm("radio_texto_mm")
+            r_bar = self._mm("radio_barra_mm")
         else:                                            # formato clásico: los radios en px de siempre
             r_pt, r_min = self._px("radio_punto", 20), 4.0 * self._escala
             r_lin, r_eje, r_txt = self._px("radio_linea", 15), self._px("radio_eje", 20), self._px("radio_texto", 12)
+            r_bar = r_lin
         for e in self.elementos:
             if e["tipo"] == "punto":
                 e["radio"] = r_pt
+            elif e["tipo"] == "barra" and e["forma"] == "rect":
+                e["radio"] = r_bar
             elif e["tipo"] in TIPOS_DATOS:
                 e["radio"] = r_lin
             elif e["tipo"] == "eje":
@@ -393,7 +409,7 @@ class Interaccion:
                 k = self.clave_dato(e, d)
                 if kd is None or k < kd:
                     dato, kd = e, k
-                if serie and e.get("serie") == serie and (ks is None or k < ks):
+                if serie and e.get("serie") == serie and e["tipo"] != "barra" and (ks is None or k < ks):
                     de_serie, ks = e, k
             else:
                 k = (d, p)
