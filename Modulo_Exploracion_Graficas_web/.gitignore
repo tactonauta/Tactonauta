@@ -6,3 +6,6 @@ accesos_creados.txt
 diagnostico_voz.txt
 __pycache__/
 *.pyc
+# Modelo de las órdenes de voz (~58 MB): cada equipo lo descarga solo la primera vez.
+modelos/vosk-model-*/
+modelos/*.parcial

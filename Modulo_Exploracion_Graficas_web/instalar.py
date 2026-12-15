@@ -75,7 +75,12 @@ def comprobar():
     # tkinter ya no hace falta: la interfaz es una página en el navegador (interfaz_web.py).
     codigo = ("import cv2, numpy, mediapipe, pyttsx3; "
               "print('Todo se carga: OpenCV', cv2.__version__, '· mediapipe', mediapipe.__version__)")
-    return ejecutar([sys.executable, "-c", codigo]) == 0
+    if ejecutar([sys.executable, "-c", codigo]) != 0:
+        return False
+    # Opcional: sin esto el programa funciona, solo que sin órdenes de voz.
+    if ejecutar([sys.executable, "-c", "import vosk, sounddevice; print('Órdenes de voz: listas.')"]) != 0:
+        anotar("Aviso: las órdenes de voz no están disponibles en este equipo (vosk o sounddevice).")
+    return True
 
 
 def ruta_pythonw():

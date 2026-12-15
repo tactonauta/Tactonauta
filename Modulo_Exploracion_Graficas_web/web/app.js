@@ -1,4 +1,4 @@
-// Explorador de gráficas · página accesible.
+// Explorador de gráficas · página accesible, con una sola tecla (cualquiera).
 //
 // El programa (interfaz_web.py) manda por /eventos:
 //   {t:"estado", estado}            → se pinta la página
@@ -6,11 +6,14 @@
 //   {t:"callar"}                    → se vacían las regiones
 //   {t:"foco", id}                  → el foco va a ese control
 //   {t:"cerrado"}                   → el programa se cerró
-// y la página le manda a /accion lo que pulsa la persona.
+// y la página le manda a /accion lo que hace la persona:
+//   "tecla"        cualquier tecla tocada (o un clic en la zona grande)
+//   "tecla_larga"  una tecla mantenida pulsada (estado.tecla_larga_ms): cambiar de lámina
 'use strict';
 
 const CLAVE = document.querySelector('meta[name="explorador-clave"]').content;
 const $ = (id) => document.getElementById(id);
+const zona = $('zona');
 
 let estado = null;
 let tFoco = 0;            // último cambio de foco: un aviso justo después no lo debe cortar
@@ -30,7 +33,7 @@ function accion(nombre, datos = {}) {
 // ---------------------------------------------------------------- lo que se dice
 // Cada frase es un párrafo nuevo dentro de la región: así se leen todas, en orden, aunque
 // lleguen seguidas, y una frase repetida se vuelve a leer. "interrumpir" usa la región
-// assertive, salvo justo después de un cambio de foco (cortaría el nombre del botón).
+// assertive, salvo justo después de un cambio de foco (cortaría lo que dice el lector).
 const regionNormal = $('anuncio');
 const regionUrgente = $('anuncio-urgente');
 
@@ -58,6 +61,9 @@ function callar() {
 function enfocar(id) {
   const el = $(id);
   if (!el || el.closest('[hidden]')) return;
+  if (document.activeElement === el) return;    // ya estaba ahí: nada que anunciar
+  const det = el.closest('details');
+  if (det && !det.open) det.open = true;
   focoDelPrograma = true;
   el.focus();
   focoDelPrograma = false;
@@ -85,9 +91,12 @@ function pintar(e) {
   $('pantalla-inicio').hidden = enCamara;
   $('pantalla-camara').hidden = !enCamara;
   document.body.classList.toggle('ancho-completo', enCamara);
-  document.title = (enCamara ? e.titulo_camara : 'Inicio') + ' · Explorador de gráficas';
+  document.title = e.zona.titulo + ' · Explorador de gráficas';
 
-  // Mensaje de estado (visible; lo hablado llega aparte, por "decir")
+  // Zona grande: qué hace una tecla ahora
+  $('zona-titulo').textContent = e.zona.titulo;
+  $('zona-ayuda').textContent = e.zona.ayuda;
+
   pintarAviso('aviso-inicio', e.mensaje);
   pintarAviso('aviso-camara', e.mensaje);
   for (const id of ['grafica-inicio', 'grafica-camara']) {
@@ -95,13 +104,13 @@ function pintar(e) {
     $(id).textContent = e.grafica ? 'Gráfica cargada: ' + e.grafica : '';
   }
 
-  // ----- inicio: opción 1
+  // ----- más opciones: enlace
   $('panel-enlace').hidden = !e.panel_enlace;
   $('btn-enlace').setAttribute('aria-expanded', String(e.panel_enlace));
   if (!antes || antes.enlace.n !== e.enlace.n) $('enlace').value = e.enlace.texto;
-  actualizarEmpezar();
+  if (e.panel_enlace || e.panel_celular) $('mas-inicio').open = true;
 
-  // ----- inicio: opción 3
+  // ----- más opciones: celular
   $('panel-celular').hidden = !e.panel_celular;
   $('btn-celular').setAttribute('aria-expanded', String(e.panel_celular));
   if (e.celular) {
@@ -112,7 +121,6 @@ function pintar(e) {
     $('celular-red').textContent = 'En el celular, conectado a la ' + c.red + ', abre:';
     $('celular-url').textContent = c.url;
     $('celular-otras').textContent = c.otras && c.otras.length ? 'Otras direcciones: ' + c.otras.join(' · ') : '';
-    disponible($('btn-empezar-celular'), !!c.empezar);
     disponible($('btn-otra-ip'), !!c.multiples);
     $('btn-firewall').hidden = !e.windows;
     $('btn-firewall').textContent = c.firewall || 'Permitir en el firewall';
@@ -123,6 +131,18 @@ function pintar(e) {
     r.checked = r.value === e.voz.preferencia;
   }
   $('voz-interfaz').checked = !!e.voz.interfaz;
+  for (const r of document.querySelectorAll('input[name="modo-gesto"]')) {
+    r.checked = r.value === e.modo_gesto;
+  }
+  $('ordenes-voz').checked = !!e.ordenes_voz.activo;
+  $('ordenes-estado').textContent = e.ordenes_voz.activo ? ({
+    preparando: 'Preparando el reconocimiento de voz…',
+    escuchando: 'Escuchando.',
+    sin_paquetes: 'No disponible: falta instalar vosk y sounddevice (ver LEEME).',
+    sin_microfono: 'No encuentro el micrófono, o no hay permiso para usarlo.',
+    error: 'No se pudo preparar el reconocimiento de voz (ver la consola).',
+    apagado: '',
+  }[e.ordenes_voz.estado] || '') : 'Micrófono apagado.';
   $('voz-ahora').textContent = 'Ahora se escucha con: ' + ({
     pagina: e.voz.lector ? e.voz.lector + ' (tu lector de pantalla)' : 'tu lector de pantalla',
     jaws: 'JAWS',
@@ -134,14 +154,11 @@ function pintar(e) {
   cerrar.classList.toggle('confirmar', !!e.confirmar_cierre);
 
   // ----- cámara
-  $('titulo-camara').textContent = e.titulo_camara;
-  $('fase-camara').textContent = e.fase === 'explorando' ? 'Cámara · explorando' : 'Cámara';
-  disponible($('btn-comenzar'), !!e.comenzar);
-  $('btn-comenzar').hidden = e.fase === 'explorando';
   const explorando = e.fase === 'explorando';
   disponible($('btn-autodet'), explorando);
   disponible($('btn-calibrar'), explorando);
   $('btn-calibrar').setAttribute('aria-pressed', String(!!e.calibrando));
+  if (e.calibrando) $('mas-camara').open = true;
   $('btn-luz').setAttribute('aria-pressed', String(!!e.luz));
   $('video-caja').classList.toggle('calibrando', !!e.calibrando);
   $('video-pie').textContent = e.calibrando
@@ -153,12 +170,8 @@ function pintar(e) {
   pintarVideo(e);
 
   if (cambioPantalla && antes) window.scrollTo(0, 0);
-}
-
-function actualizarEmpezar() {
-  if (!estado) return;
-  const valido = estado.enlace_validado;
-  disponible($('btn-empezar'), !!valido && $('enlace').value.trim() === valido);
+  // Si el foco se perdió (p. ej. se ocultó el control que lo tenía), vuelve a la zona.
+  if (document.activeElement === document.body) zona.focus();
 }
 
 function pintarVideo(e) {
@@ -174,22 +187,85 @@ function pintarVideo(e) {
   $('video-espera').textContent = e.video ? 'Abriendo la cámara…' : 'Cámara apagada';
 }
 
-// ---------------------------------------------------------------- botones
+// ---------------------------------------------------------------- CUALQUIER TECLA
+// Toda tecla cuenta, salvo las que usan el sistema y los lectores de pantalla: si se
+// mandaran a la página, dejarían de funcionar Alt+Tab, Comando+Q, las órdenes de VoiceOver
+// (Control+Opción), de JAWS y NVDA (Insert, Bloq Mayús), el volumen o el brillo.
+const NO_CUENTAN = new Set([
+  'Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS', 'Super', 'Hyper', 'Fn', 'FnLock',
+  'CapsLock', 'NumLock', 'ScrollLock', 'Insert', 'ContextMenu', 'PrintScreen', 'Unidentified',
+  'Power', 'PowerOff', 'WakeUp', 'Sleep', 'Standby', 'Hibernate', 'LogOff', 'Eject',
+]);
+const PREFIJOS_SISTEMA = ['Audio', 'Media', 'Volume', 'Brightness', 'Launch', 'Browser', 'Mic', 'Zoom'];
+
+function cuenta(ev) {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return false;   // atajos del sistema y del lector
+  if (NO_CUENTAN.has(ev.key)) return false;
+  return !PREFIJOS_SISTEMA.some((p) => ev.key.startsWith(p));
+}
+
+// ¿La tecla es para la zona? Sí si el foco está en ella o en ningún control (la página
+// recién abierta). Si alguien que acompaña está usando "Más opciones", sus teclas son suyas.
+function teclaParaLaZona() {
+  const a = document.activeElement;
+  return !a || a === zona || a === document.body || a === document.documentElement;
+}
+
+let teclaAbajo = null;
+let reloj = null;
+
+function soltar() {
+  teclaAbajo = null;
+  if (reloj !== null) clearTimeout(reloj);
+  reloj = null;
+  zona.classList.remove('pulsada');
+}
+
+document.addEventListener('keydown', (ev) => {
+  if (!estado || cerrado) return;
+  if (!teclaParaLaZona()) {
+    if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      accion('escape');                          // cerrar el panel de "Más opciones"
+    }
+    return;
+  }
+  if (!cuenta(ev)) return;
+  ev.preventDefault();                            // que F5 no recargue, Espacio no baje la página...
+  if (ev.repeat) return;                          // mantenida: la decide el reloj
+  if (document.activeElement !== zona) zona.focus();
+  teclaAbajo = ev.code || ev.key;
+  zona.classList.add('pulsada');
+  accion('tecla');                                // responde al instante, al bajar la tecla
+  if (reloj !== null) clearTimeout(reloj);
+  reloj = setTimeout(() => {
+    reloj = null;
+    if (teclaAbajo !== null) accion('tecla_larga');
+  }, estado.tecla_larga_ms || 1500);
+});
+
+document.addEventListener('keyup', (ev) => {
+  if ((ev.code || ev.key) === teclaAbajo) soltar();
+});
+window.addEventListener('blur', soltar);
+
+// Un clic o un toque en la zona grande es como una tecla (pantallas táctiles, quien ve).
+zona.addEventListener('click', () => {
+  zona.focus();
+  accion('tecla');
+});
+
+// ---------------------------------------------------------------- más opciones (con mouse)
 const BOTONES = {
   'btn-enlace': () => accion('opcion_enlace'),
   'btn-pegar': () => accion('pegar'),
-  'btn-empezar': () => accion('empezar_enlace', { texto: $('enlace').value }),
   'btn-qr': () => accion('opcion_qr'),
   'btn-celular': () => accion('opcion_celular'),
-  'btn-empezar-celular': () => accion('empezar_celular'),
   'btn-otra-ip': () => accion('otra_direccion'),
   'btn-firewall': () => accion('permitir_firewall'),
   'btn-instrucciones': () => accion('instrucciones'),
-  'btn-ayuda-camara': () => accion('instrucciones'),
   'btn-config': () => accion('abrir_config'),
   'btn-cerrar': () => accion('cerrar_programa'),
-  'btn-comenzar': () => accion('comenzar'),
-  'btn-repetir': () => accion('repetir'),
   'btn-autodet': () => accion('autodetectar'),
   'btn-calibrar': () => accion('calibrar'),
   'btn-orientacion': () => accion('orientacion'),
@@ -201,7 +277,7 @@ const BOTONES = {
 
 function nombreDe(boton) {
   const t = boton.querySelector('.role-title');
-  return (t ? t.textContent : boton.textContent.replace(/\s+[A-Z]$/, '')).trim();
+  return (t ? t.textContent : boton.textContent).trim();
 }
 
 for (const [id, hacer] of Object.entries(BOTONES)) {
@@ -215,28 +291,25 @@ for (const [id, hacer] of Object.entries(BOTONES)) {
   });
 }
 
-// Enter en el cuadro del enlace: verifica; si ya está verificado ese mismo texto, empieza.
 $('panel-enlace').addEventListener('submit', (ev) => {
   ev.preventDefault();
-  const texto = $('enlace').value;
-  if (estado && estado.enlace_validado && texto.trim() === estado.enlace_validado) {
-    accion('empezar_enlace', { texto });
-  } else {
-    accion('verificar', { texto });
-  }
+  accion('verificar', { texto: $('enlace').value });
 });
-$('enlace').addEventListener('input', actualizarEmpezar);
 
 for (const r of document.querySelectorAll('input[name="preferencia"]')) {
   r.addEventListener('change', () => { if (r.checked) accion('preferencia_voz', { valor: r.value }); });
 }
 $('voz-interfaz').addEventListener('change', (ev) => accion('voz_interfaz', { valor: ev.target.checked }));
+$('ordenes-voz').addEventListener('change', (ev) => accion('ordenes_voz', { valor: ev.target.checked }));
+for (const r of document.querySelectorAll('input[name="modo-gesto"]')) {
+  r.addEventListener('change', () => { if (r.checked) accion('modo_gesto', { valor: r.value }); });
+}
 
 // Calibración: la persona vidente hace clic en las esquinas de la placa sobre el video.
 $('video').addEventListener('click', (ev) => {
   if (!estado || !estado.calibrando) return;
-  const r = ev.currentTarget.getBoundingClientRect();
   const img = ev.currentTarget;
+  const r = img.getBoundingClientRect();
   // La imagen se ajusta dentro de la caja (object-fit: contain): se descuentan las bandas.
   const nw = img.naturalWidth || 4, nh = img.naturalHeight || 3;
   const escala = Math.min(r.width / nw, r.height / nh);
@@ -247,32 +320,11 @@ $('video').addEventListener('click', (ev) => {
   accion('clic', { fx, fy });
 });
 
-// ---------------------------------------------------------------- teclado
-// Las letras solo llegan si el lector de pantalla las deja pasar (VoiceOver sí; JAWS y NVDA
-// en modo formulario o de foco). Los botones hacen siempre lo mismo.
-const TECLAS_CAMARA = { r: 'repetir', a: 'autodetectar', c: 'calibrar', o: 'orientacion', l: 'luz',
-                        '+': 'video_mas', '=': 'video_mas', '-': 'video_menos' };
-
-document.addEventListener('keydown', (ev) => {
-  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || !estado) return;
-  if (ev.key === 'Escape') {
-    ev.preventDefault();
-    accion('escape');
-    return;
-  }
-  if (estado.pantalla !== 'camara' || ev.target.matches('input, textarea, select')) return;
-  const a = TECLAS_CAMARA[ev.key.toLowerCase()];
-  if (a) {
-    ev.preventDefault();
-    accion(a);
-  }
-});
-
-// Sin lector de pantalla, la voz del programa dice el botón al que se llega con Tab.
+// Sin lector de pantalla, la voz del programa dice el control al que llega quien acompaña.
 document.addEventListener('focusin', (ev) => {
   tFoco = performance.now();
-  if (focoDelPrograma || !estado || estado.voz.salida !== 'propia') return;
   const el = ev.target;
+  if (focoDelPrograma || el === zona || !estado || estado.voz.salida !== 'propia') return;
   const rotulo = el.closest('label');
   let aviso = el.dataset.aviso || el.getAttribute('aria-label')
     || (rotulo ? rotulo.textContent : el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -296,6 +348,7 @@ function programaCerrado() {
   callar();
   videoSesion = null;
   $('video').removeAttribute('src');
+  zona.hidden = true;
   $('pantalla-inicio').hidden = true;
   $('pantalla-camara').hidden = true;
   $('pantalla-cerrado').hidden = false;
@@ -325,11 +378,13 @@ function conectar() {
     if (cerrado) { fuente.close(); return; }
     if (tPerdida === null) {
       tPerdida = setTimeout(() => {
-        const t = 'Se perdió la conexión con el programa del explorador. Si lo cerraste, vuelve a abrirlo desde su acceso directo.';
-        mostrarConexion(t);
+        mostrarConexion('Se perdió la conexión con el programa del explorador. Si lo cerraste, vuelve a abrirlo desde su acceso directo.');
       }, 5000);
     }
   };
 }
 
+// Al abrir, el foco va a la zona: la primera tecla que se pulse ya sirve.
+zona.focus();
+window.addEventListener('focus', () => { if (teclaParaLaZona()) zona.focus(); });
 conectar();

@@ -201,6 +201,15 @@ def leer_codigo(img, cfg, lector=None):
             texto, _ = lector.leer(im, presupuesto_ms=1500)
             if texto:
                 return texto
+    from qr_relieve import LectorRelieve               # códigos en relieve, sin contraste en gris
+    relieve = LectorRelieve()
+    f = min(1.0, 500.0 / min(img.shape[:2]))
+    im = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+    lado = min(im.shape[:2])
+    for _ in range(6):
+        texto, _ = relieve.leer(im, (lado / 90.0, lado / 24.0), presupuesto_ms=1500, giros=(0, 1, 3, 2))
+        if texto:
+            return texto
     return None
 
 

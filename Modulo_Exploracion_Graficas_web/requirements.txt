@@ -30,6 +30,14 @@ numpy>=1.26
 pyttsx3>=2.90
 comtypes>=1.2; sys_platform == "win32"
 
+# --- Órdenes de voz sin internet ("¿qué es esto?", "repite", "otra lámina"...) ---
+# Reconocimiento en el propio equipo (Vosk) y micrófono (sounddevice). La primera vez se
+# descarga el modelo pequeño de español (~40 MB) a la carpeta "modelos". Son opcionales: si no
+# se instalan, el programa funciona igual, sin órdenes de voz. Vosk no publica ruedas para
+# Windows en ARM: ahí se omite.
+vosk>=0.3.44; platform_machine != "ARM64"
+sounddevice>=0.4.6; platform_machine != "ARM64"
+
 # --- Cámara por nombre (solo Windows; recomendado) ---
 # Permite elegir la cámara por su nombre ("nombre_camara" en config_exploracion.json) y
 # guardar la orientación de cada cámara por su nombre. Sin ella se usa el índice 0.

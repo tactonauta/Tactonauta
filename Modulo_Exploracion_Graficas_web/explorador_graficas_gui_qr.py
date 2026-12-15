@@ -17,10 +17,12 @@ Flujo
      · Opción 2 (F3): se abre la cámara directamente y se busca el QR impreso
        en la gráfica. El QR contiene el mismo enlace de la opción 1. Al leerlo
        se descarga el archivo y se avisa que la gráfica está cargada.
-2) Pestaña "Cámara": exploración con el gesto de pinza (dedo medio + índice
-   juntos = audio activo) sobre los puntos y tramos de la gráfica impresa.
-   La pinza se mide en proporción a la palma y tolera un instante con los dedos
-   separados; en los cruces se sigue la misma serie y se avisa "Cruce con ...".
+2) Pestaña "Cámara": exploración con el dedo índice sobre los puntos y tramos de la
+   gráfica impresa. Por defecto se lee lo que hay bajo la yema al dejarla quieta un
+   momento ("modo_gesto": "permanencia"); con "pinza", mientras el índice y el medio
+   están juntos (medida en proporción a la palma, tolera un instante con los dedos
+   separados). En los cruces se sigue la misma serie y se avisa "Cruce con ...".
+   En la interfaz web se puede preguntar en voz alta "¿qué es esto?" (ordenes_voz.py).
 
 Formato del archivo de datos: CSV "handtracking" (coma o punto y coma)
 --------------------------------------------------------------------
@@ -42,13 +44,13 @@ Una fila por elemento de la lámina táctil; coordenadas en milímetros sobre la
  · descripcion: se lee al empezar y con R. Su primera frase da el título.
  · serie: nombre de cada curva y su textura.
  · punto (x1,y1) · curva y eje (segmento x1,y1 → x2,y2) · texto y leyenda (segmento
-   si es una línea, recuadro si tiene alto y ancho). Con la pinza encima se lee la
+   si es una línea, recuadro si tiene alto y ancho). Con el dedo encima se lee la
    columna "texto". Si hay varios cerca: punto > curva; ejes, textos y leyendas ganan
    solo si están claramente más cerca que el dato (ver interaccion.py).
  · Gráficos de barras: se reconocen por la descripción ("gráfico de barras") o por filas
    "barra" con su recuadro. Si traen una fila "punto" en la punta de cada barra (como los
    de tactonauta), cada punta se convierte en una barra desde la línea base (valor 0) hasta
-   la punta; con la pinza encima se dice "serie. categoría: valor" con el valor exacto.
+   la punta; con el dedo encima se dice "serie. categoría: valor" con el valor exacto.
    Las "curvas" entre puntas se quitan (no están impresas). Varias series en la misma
    categoría: una al lado de otra o superpuestas ("barras_disposicion"). Ver probar_barras.py.
  · La hoja calibrada (o autodetectada) son las esquinas de la placa.
@@ -110,6 +112,8 @@ import math
 import os
 import queue
 import re
+import socket
+import ssl
 import sys
 import threading
 import time
@@ -129,7 +133,28 @@ except ImportError:                     # p. ej. Python de Homebrew sin python-t
     tk = ttk = None
 
 # Visión y registro (Persona A). Se reexportan: medir_metricas.py los usa como eg.<nombre>.
-from vision import (  # noqa: F401
+
+def _certificados_https():
+    """El Python de python.org en Mac viene sin certificados: toda descarga por HTTPS falla con
+    "certificate verify failed" (y parecía que no había internet). Si el sistema no da ninguno,
+    se usan los de certifi, que ya instala mediapipe. En Windows no hace falta (usa los del
+    sistema) y no se toca. Se hace antes de cualquier descarga: vale para todo el programa."""
+    if sys.platform.startswith("win") or os.environ.get("SSL_CERT_FILE"):
+        return
+    rutas = ssl.get_default_verify_paths()
+    if (rutas.cafile and os.path.isfile(rutas.cafile)) or (rutas.capath and os.path.isdir(rutas.capath)
+                                                            and os.listdir(rutas.capath)):
+        return
+    try:
+        import certifi
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+    except Exception:
+        pass
+
+
+_certificados_https()
+
+from vision import (  # noqa: F401,E402
     URL_MODELO_MANO, NOMBRE_MODELO_MANO, VISTA_DEFECTO, NOMBRES_ESQUINAS,
     Registro, MuestraMano, DeteccionPlaca, detectar_placa, detectar_hoja, registro_para,
     ordenar_esquinas, esquinas_validas, esquinas_qr_mm, muestra_de_mano, dedos_px, roi_mano,
@@ -212,6 +237,10 @@ CONFIG_DEFECTO = {
     "exposicion_min": -12,             # límites de la exposición (DirectShow: 2^valor s; -12 ≈ 1/4000 s)
     "exposicion_max": -5,              # -5 ≈ 1/32 s: lo más largo que cabe a 30 fps; si aun así bajan
                                        # los fps, el programa aprende un tope menor y vuelve atrás
+    "qr_relieve": True,                # leer también códigos en relieve sin contraste (qr_relieve.py)
+    "qr_busca_exposicion": True,       # si el código no se lee en 4 s, probar otras exposiciones
+    "luz_extra": True,                 # con muy poca luz, dejar entrar más aunque la cámara baje a 15 fps
+    "exposicion_max_extra": -4,        # hasta dónde (-4 ≈ 1/16 s: el doble de luz que -5)
     "luz_objetivo": 120,               # gris medio buscado en la placa (0-255)
     "luz_correccion": 1.0,             # fuerza del brillo/contraste por software (0 = nada, 1 = todo)
     "luz_ganancia_max": 2.2,           # cuánto puede estirar el contraste como máximo (más = más ruido)
@@ -253,7 +282,7 @@ CONFIG_DEFECTO = {
     **DEFECTO_INTERACCION,
 }
 
-TIMEOUT_DESCARGA = 15                  # segundos
+TIMEOUT_DESCARGA = 60                  # segundos (el servidor de Puntito en Render tarda en despertar)
 MAX_BYTES = 2_000_000                  # tamaño máximo del archivo de datos
 
 
@@ -1229,14 +1258,14 @@ def _convertir_a_barras(d):
     if len(series_txt) > 1 and disp == "lado_a_lado":
         sentido = "de izquierda a derecha" if vertical else "de arriba abajo"
         d.barras_info = (f"En cada categoría hay {len(series_txt)} barras, una al lado de la otra, {sentido}: "
-                         f"{', '.join(series_txt)}. Con la pinza sobre una barra se dice su serie, su categoría "
+                         f"{', '.join(series_txt)}. Con el dedo sobre una barra se dice su serie, su categoría "
                          "y su valor.")
     elif len(series_txt) > 1 and disp == "superpuestas":
         d.barras_info = (f"Las barras de las {len(series_txt)} series están en el mismo sitio, una delante de "
-                         "otra; donde se superponen se dice la más baja. Con la pinza sobre una barra se dice "
+                         "otra; donde se superponen se dice la más baja. Con el dedo sobre una barra se dice "
                          "su serie, su categoría y su valor.")
     else:
-        d.barras_info = "Con la pinza sobre una barra se dice su categoría y su valor."
+        d.barras_info = "Con el dedo sobre una barra se dice su categoría y su valor."
     print(f"Gráfico de barras: {len(puntas)} barras {'verticales' if vertical else 'horizontales'}, "
           f"{disp.replace('_', ' ')}, ancho {fmt_num(round(ancho, 1))} mm, línea base en "
           f"{fmt_num(round(base, 1))} mm.")
@@ -1459,8 +1488,16 @@ def cargar_desde_enlace(entrada):
             msg = f"El servidor respondió con el error {e.code}."
         if not os.path.isfile(ruta):
             raise ErrorDatos(msg)
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError) as e:
+        print("Aviso: no se pudo descargar", url, "·", repr(e))
         if not os.path.isfile(ruta):
+            if isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError):
+                raise ErrorDatos("No pude comprobar el certificado de seguridad del sitio, así que no descargué "
+                                 "la gráfica. Internet funciona: falta instalar los certificados de Python "
+                                 "en este equipo.")
+            if isinstance(getattr(e, "reason", e), (TimeoutError, socket.timeout)):
+                raise ErrorDatos("El servidor de la gráfica tardó demasiado en responder. Puede estar "
+                                 "despertando: inténtalo otra vez en un momento.")
             raise ErrorDatos("No pude descargar el archivo. Revisa tu conexión a internet y el enlace.")
 
     if contenido is None:                       # sin descarga: copia local previa
@@ -1652,7 +1689,7 @@ class Explorador(Interaccion):
         actual = self._superposicion.por_id.get(sel.elemento_id) if sel.elemento_id else None
         visible = actual["corto"] if actual is not None else None
         dedos = dedos_px(puntos, w, h)[:2] if puntos is not None else None
-        self._superposicion.dibujar(frame, sel.elemento_id, dedos, sel.pinza, visible)
+        self._superposicion.dibujar(frame, sel.elemento_id, dedos, sel.pinza, visible, modo=self.modo)
         return frame, visible
 
 
@@ -1683,8 +1720,9 @@ AYUDA_CAMARA = ("Teclas de la cámara. "
                 "O: cambiar la orientación de la imagen, si la cámara la muestra girada o en espejo. "
                 "L: activar o desactivar el ajuste automático de luz. "
                 "Más y menos: agrandar o reducir el video. "
-                "Para escuchar la gráfica, junta las puntas del índice y del dedo medio sobre un elemento; "
-                "un instante con los dedos separados no corta el audio, y al separarlos del todo se calla. "
+                "Para escuchar la gráfica, deja el dedo índice quieto un momento sobre un elemento; mientras "
+                "lo mueves, el programa calla. Si en la configuración el modo de gesto es pinza, junta las "
+                "puntas del índice y del dedo medio sobre el elemento, y sepáralas para silenciar. "
                 "Si sigues una curva y llegas a un cruce, se sigue la misma curva y se avisa con qué serie se cruza. "
                 "Escape: retroceder; si estás calibrando cancela, y si no, vuelve al inicio y apaga la cámara. "
                 "F9: activar o silenciar la voz de la interfaz.")
@@ -2379,10 +2417,14 @@ class App(tk.Tk if tk is not None else object):
         return Interaccion(self.voz, self.cfg, avisar)
 
     def _anunciar_inicio_exploracion(self):
-        self._mensaje("Exploración iniciada. Coloca la gráfica frente a la cámara. Junta las puntas del dedo "
-                      "medio y el índice sobre un punto, una curva, un eje, un texto o la leyenda para escuchar "
-                      "su información; "
-                      "sepáralas para silenciar. Pulsa F4 para escuchar los botones, y F1 para las teclas.")
+        if str(self.cfg.get("modo_gesto", "permanencia")).strip().lower() == "pinza":
+            gesto = ("Junta las puntas del dedo medio y el índice sobre un punto, una curva, un eje, un texto "
+                     "o la leyenda para escuchar su información; sepáralas para silenciar. ")
+        else:
+            gesto = ("Deja el dedo índice quieto un momento sobre un punto, una curva, un eje, un texto o la "
+                     "leyenda para escuchar su información. ")
+        self._mensaje("Exploración iniciada. Coloca la gráfica frente a la cámara. " + gesto +
+                      "Pulsa F4 para escuchar los botones, y F1 para las teclas.")
         if self.datos is not None:                  # se dice a continuación, sin cortar lo anterior
             self.voz.decir(self.datos.resumen(), esencial=True)
         self._dar_foco(self.btn_repetir)

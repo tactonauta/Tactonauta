@@ -11,11 +11,12 @@ Levanta el servidor de interfaz_web.py en un puerto de prueba, con una cámara s
 
   · Seguridad: solo responde a 127.0.0.1/localhost, y sin la clave no deja hacer nada.
   · La página trae su clave; estilo y JavaScript se sirven.
-  · Enlace: abrir el panel, verificar (archivo local de ejemplo), foco en Empezar; si el texto
-    cambió, no empieza.
+  · Cualquier tecla: al abrir busca el QR; leído, explora sola; tocar repite la descripción;
+    mantener pulsada cambia de lámina.
+  · Enlace (más opciones): abrir el panel, verificar (archivo local de ejemplo) y la
+    exploración empieza sola.
   · El estado llega a la página ANTES que la orden de foco (si no, el botón aún estaría oculto).
   · Cámara: video MJPEG, calibración con 4 clics, volver al inicio corta el video.
-  · QR: leído → descarga → "Empezar exploración" → explorando.
   · Voz: con "lector de pantalla" las frases van a la página; con la voz propia no, y entonces
     el foco que mueve la persona se dice en voz alta.
   · Cerrar el programa pide confirmación y avisa a la página.
@@ -198,25 +199,18 @@ def main():
               and tipos.index("estado") < tipos.index("foco"), str(tipos))
     comprobar("el foco va al cuadro del enlace", [m["id"] for m in pag.de_tipo("foco", n)] == ["enlace"])
 
+    # --- enlace verificado: la cámara se abre sola (sin Enter ni botón "Empezar")
     n = len(pag.mensajes)
     pag.accion("verificar", texto=EJEMPLO)
-    comprobar("enlace verificado", esperar(lambda: pag.estado["enlace_validado"] == EJEMPLO, 10),
+    comprobar("enlace verificado → la exploración empieza sola",
+              esperar(lambda: pag.estado["pantalla"] == "camara" and pag.estado["fase"] == "explorando", 10),
               pag.estado["mensaje"]["texto"][:80])
-    comprobar("el foco pasa a Empezar", esperar(lambda: any(m["id"] == "btn-empezar" for m in pag.de_tipo("foco", n))))
+    comprobar("el foco va a la zona de teclado", esperar(lambda: any(m["id"] == "zona" for m in pag.de_tipo("foco", n))))
     comprobar("con lector de pantalla, lo dicho va a la página",
               any("Enlace válido" in m["texto"] for m in pag.de_tipo("decir", n)))
     comprobar("y no suena la voz propia", not dichas_propia, str(dichas_propia[:2]))
 
-    n = len(pag.mensajes)
-    pag.accion("empezar_enlace", texto=EJEMPLO + "x")
-    esperar(lambda: pag.de_tipo("decir", n))
-    comprobar("si el enlace cambió, no empieza",
-              pag.estado["pantalla"] == "inicio" and any("cambió" in m["texto"] for m in pag.de_tipo("decir", n)))
-
     # --- cámara
-    pag.accion("empezar_enlace", texto=EJEMPLO)
-    comprobar("Empezar abre la cámara", esperar(lambda: pag.estado["pantalla"] == "camara"
-                                                 and pag.estado["fase"] == "explorando"))
     motor = CamaraFalsa.creadas[-1]
     comprobar("la cámara envía JPEG para el navegador", motor.formato == "jpeg" and motor.datos is not None)
     comprobar("aviso de que el video ya llega", esperar(lambda: pag.estado["video_listo"]))
@@ -230,8 +224,8 @@ def main():
     for fx, fy in ((0.22, 0.08), (0.78, 0.08), (0.78, 0.83), (0.22, 0.83)):
         pag.accion("clic", fx=fx, fy=fy)
     comprobar("4 clics → esquinas de la placa en píxeles",
-              esperar(lambda: motor.esquinas is not None) and motor.esquinas[1] == "clics"
-              and abs(motor.esquinas[0][0][0] - 0.22 * 640) < 1 and not pag.estado["calibrando"],
+              esperar(lambda: motor.esquinas is not None and not pag.estado["calibrando"])
+              and motor.esquinas[1] == "clics" and abs(motor.esquinas[0][0][0] - 0.22 * 640) < 1,
               str(motor.esquinas))
     pag.accion("luz")
     comprobar("luz automática sí/no", esperar(lambda: motor.luz is not None))
@@ -245,23 +239,116 @@ def main():
     resto = video.read()          # el servidor corta el video: read() termina
     video.close()
     comprobar("y corta el video", resto is not None)
-    comprobar("el foco vuelve a la opción 1", esperar(lambda: any(m["id"] == "btn-enlace" for m in pag.de_tipo("foco", n))))
+    comprobar("al volver, una tecla vuelve a empezar", pag.estado["zona"]["titulo"].startswith("Pulsa cualquier tecla"))
 
-    # --- opción 2: QR
-    pag.accion("opcion_qr")
-    comprobar("escanear QR abre la cámara", esperar(lambda: pag.estado["pantalla"] == "camara"
-                                                     and pag.estado["fase"] == "qr"))
+    # --- CUALQUIER TECLA: el uso principal, sin buscar ninguna tecla en especial
+    n = len(pag.mensajes)
+    pag.accion("tecla")
+    comprobar("tecla al abrir → la cámara busca el código QR",
+              esperar(lambda: pag.estado["pantalla"] == "camara" and pag.estado["fase"] == "qr"))
+    comprobar("la zona dice qué está pasando", pag.estado["zona"]["titulo"] == "Buscando el código de la lámina")
     motor = CamaraFalsa.creadas[-1]
+    comprobar("busca el QR con la cámara", motor.modo == "qr")
+    n = len(pag.mensajes)
+    pag.accion("tecla")
+    comprobar("tecla mientras busca → repite la indicación",
+              esperar(lambda: any("buscando el código QR" in m["texto"] for m in pag.de_tipo("decir", n))))
+    n = len(pag.mensajes)
     ctl.cola.put(("qr", EJEMPLO))
-    comprobar("QR leído → gráfica cargada", esperar(lambda: pag.estado["fase"] == "qr_listo" and pag.estado["comenzar"], 10))
-    pag.accion("comenzar")
-    comprobar("Empezar exploración", esperar(lambda: pag.estado["fase"] == "explorando" and motor.modo == "explorar"))
+    comprobar("QR leído → explora solo, sin pulsar nada",
+              esperar(lambda: pag.estado["fase"] == "explorando" and motor.modo == "explorar", 10))
+    comprobar("y lo dice: gráfica cargada y cómo explorar",
+              esperar(lambda: any("Gráfica cargada" in m["texto"] and "cualquier tecla" in m["texto"]
+                                  for m in pag.de_tipo("decir", n))))
+    comprobar("la zona muestra el título de la gráfica", pag.estado["zona"]["titulo"].startswith("Explorando"))
     ctl.cola.put(("elemento", "Temperatura media. Enero: 11 grados."))
     comprobar("lo que hay bajo los dedos se ve en la página", esperar(lambda: "Enero" in pag.estado["elemento"]))
     n = len(pag.mensajes)
     ctl.voz.decir("Temperatura media. Enero: 11 grados.", interrumpir=True, esencial=True)  # como interaccion.py
     comprobar("la narración (desde el hilo de la cámara) llega a la página",
               esperar(lambda: any("Enero" in m["texto"] for m in pag.de_tipo("decir", n))))
+    n = len(pag.mensajes)
+    pag.accion("tecla")
+    resumen = ctl.datos.resumen()[:40]
+    comprobar("tecla explorando → repite la descripción de la gráfica",
+              esperar(lambda: any(m["texto"].startswith(resumen) for m in pag.de_tipo("decir", n))))
+    n = len(pag.mensajes)
+    pag.accion("tecla_larga")
+    comprobar("tecla mantenida → cambiar de lámina (busca otro QR)",
+              esperar(lambda: pag.estado["fase"] == "qr" and CamaraFalsa.creadas[-1] is not motor
+                      and CamaraFalsa.creadas[-1].modo == "qr")
+              and motor._parar.is_set())
+    comprobar("y lo dice", esperar(lambda: any("Cambiar de lámina" in m["texto"] for m in pag.de_tipo("decir", n))))
+    pag.accion("volver")
+    esperar(lambda: pag.estado["pantalla"] == "inicio")
+
+    # --- DEDO QUIETO Y ÓRDENES DE VOZ (sin micrófono: se simula lo que reconoce ordenes_voz.py)
+    comprobar("por defecto se lee con el dedo quieto", pag.estado["modo_gesto"] == "permanencia")
+    comprobar("las órdenes de voz se ofrecen activadas", pag.estado["ordenes_voz"]["activo"] is True)
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("repetir")
+    comprobar("«repite» en el inicio → las instrucciones, y cómo empezar con la voz",
+              esperar(lambda: any("empieza" in m["texto"] and "cualquier tecla" in m["texto"]
+                                  for m in pag.de_tipo("decir", n))) and pag.estado["pantalla"] == "inicio")
+    ctl.ordenes.al_oir("empezar")
+    comprobar("«empieza» → la cámara busca el código QR",
+              esperar(lambda: pag.estado["pantalla"] == "camara" and pag.estado["fase"] == "qr"))
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("que_es")
+    comprobar("«¿qué es esto?» buscando el QR → repite la indicación",
+              esperar(lambda: any("buscando el código QR" in m["texto"] for m in pag.de_tipo("decir", n))))
+    n = len(pag.mensajes)
+    ctl.cola.put(("qr", EJEMPLO))
+    comprobar("al explorar, explica el gesto del dedo quieto",
+              esperar(lambda: any("déjalo quieto" in m["texto"] for m in pag.de_tipo("decir", n)), 10)
+              and not any("Junta" in m["texto"] for m in pag.de_tipo("decir", n)))
+    comprobar("y la zona también", esperar(lambda: "quieto" in pag.estado["zona"]["ayuda"]))
+    motor = CamaraFalsa.creadas[-1]
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("que_es")
+    comprobar("«¿qué es esto?» sin interacción todavía → espera a la cámara",
+              esperar(lambda: any("preparando" in m["texto"] for m in pag.de_tipo("decir", n))))
+    from vision import MuestraMano, Registro
+    it = iw.Interaccion(ctl.voz, ctl.cfg)
+    it.configurar(ctl.datos, Registro.desde_rect((0, 0, 330, 330), ctl.datos.ancho_ref, ctl.datos.alto_ref,
+                                                 ctl.datos.estirar))
+    motor.interaccion = it
+    p = next(e for e in ctl.datos.elementos if e["tipo"] == "punto")
+    for k in range(3):                                   # 0,2 s: todavía no habla por sí sola
+        it.actualizar(MuestraMano(k / 15, (p["x1"], p["y1"]), (p["x1"] + 40, p["y1"]), 90.0, True))
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("que_es")
+    comprobar("«¿qué es esto?» con el dedo en un punto → lo lee al momento",
+              esperar(lambda: any(m["texto"] == p["texto"] for m in pag.de_tipo("decir", n))))
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("silencio")
+    comprobar("«silencio» → calla al lector", esperar(lambda: pag.de_tipo("callar", n)))
+    n = len(pag.mensajes)
+    ctl.ordenes.al_oir("ayuda")
+    comprobar("«ayuda» → dice qué se puede pedir",
+              esperar(lambda: any(m["texto"] == iw.ov.AYUDA_ORDENES for m in pag.de_tipo("decir", n))))
+    comprobar("lo que dicen los altavoces no se toma por una orden (eco)",
+              {"repetir", "otra", "que_es"} <= ctl.ordenes.en_eco())
+    n = len(pag.mensajes)
+    pag.accion("modo_gesto", valor="pinza")
+    comprobar("en Ajustes se puede volver a la pinza",
+              esperar(lambda: pag.estado["modo_gesto"] == "pinza" and "Junta" in pag.estado["zona"]["ayuda"])
+              and it.modo == "pinza" and esperar(lambda: any("Modo pinza" in m["texto"] for m in pag.de_tipo("decir", n))))
+    pag.accion("modo_gesto", valor="cualquier cosa")
+    time.sleep(0.2)
+    comprobar("un modo desconocido no cambia nada", pag.estado["modo_gesto"] == "pinza")
+    pag.accion("modo_gesto", valor="permanencia")
+    esperar(lambda: pag.estado["modo_gesto"] == "permanencia")
+    ctl.ordenes.al_oir("otra")
+    comprobar("«otra lámina» → busca otro código QR",
+              esperar(lambda: pag.estado["fase"] == "qr" and CamaraFalsa.creadas[-1] is not motor))
+    encendido = []
+    ctl.ordenes.iniciar = lambda: encendido.append(True)  # sin micrófono de verdad
+    pag.accion("ordenes_voz", valor=False)
+    comprobar("se pueden apagar las órdenes de voz",
+              esperar(lambda: pag.estado["ordenes_voz"]["activo"] is False) and ctl.ordenes.estado == "apagado")
+    pag.accion("ordenes_voz", valor=True)
+    comprobar("y volver a encender", esperar(lambda: pag.estado["ordenes_voz"]["activo"] is True) and encendido)
     pag.accion("volver")
     esperar(lambda: pag.estado["pantalla"] == "inicio")
 

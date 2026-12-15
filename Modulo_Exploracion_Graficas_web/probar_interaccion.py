@@ -60,7 +60,10 @@ def cargar(nombre):
 
 
 def nueva(datos, voz=None, **cfg):
+    """Interaccion sobre una placa de 330 mm. Por defecto en modo pinza (las pruebas de siempre);
+    las del dedo quieto pasan modo_gesto="permanencia"."""
     base = eg.cargar_config()
+    base["modo_gesto"] = "pinza"
     base.update(cfg)
     ex = ia.Interaccion(voz or VozFalsa(), base)
     ex.configurar(datos, Registro.desde_rect((0, 0, 330, 330), datos.ancho_ref, datos.alto_ref, datos.estirar))
@@ -159,7 +162,7 @@ def motor_vision_recibe_la_seleccion():
     d = cargar("ejemplo_temperatura.csv")
     cfg = eg.cargar_config()
     cfg.update({"autodetectar_al_empezar": False, "seguir_placa": False, "depurar_vision": False,
-                "esquinas_placa_px": None, "hoja": [155, 2, 319, 337]})
+                "esquinas_placa_px": None, "hoja": [155, 2, 319, 337], "modo_gesto": "pinza"})
     voz = VozFalsa()
     cola = queue.Queue()
     motor = MotorVision(cola, voz, cfg, crear_interaccion=lambda det, avisar: ia.Interaccion(voz, cfg, avisar))
@@ -464,6 +467,167 @@ def aviso_fuera_de_la_placa():
 
 
 # ------------------------------------------------------------
+# Dedo quieto (modo permanencia, el modo por defecto)
+# ------------------------------------------------------------
+def quieta(datos, voz=None, **cfg):
+    return nueva(datos, voz, **dict({"modo_gesto": "permanencia"}, **cfg))
+
+
+def recorrer(ex, desde, hasta, mm_por_s, t0, **kw):
+    """Mueve la yema en línea recta a velocidad constante; devuelve la última Seleccion y el tiempo."""
+    (x1, y1), (x2, y2) = desde, hasta
+    n = max(1, int(math.hypot(x2 - x1, y2 - y1) / mm_por_s * FPS))
+    s = None
+    for k in range(n + 1):
+        f = k / n
+        s = ex.actualizar(muestra(t0 + k / FPS, x1 + f * (x2 - x1), y1 + f * (y2 - y1), **kw))
+    return s, t0 + (n + 1) / FPS
+
+
+def punto_vacio(ex):
+    """Un lugar de la placa sin nada al alcance."""
+    for x in range(20, 320, 5):
+        for y in range(20, 320, 5):
+            if ex._buscar(x, y) is None:
+                return float(x), float(y)
+    raise AssertionError("no hay ningún sitio vacío")
+
+
+@prueba
+def modo_por_defecto_es_dedo_quieto():
+    assert eg.CONFIG_DEFECTO["modo_gesto"] == "permanencia"
+    assert ia.Interaccion(None, {}).modo == "permanencia"
+    assert ia.Interaccion(None, {"modo_gesto": "otra cosa"}).modo == "permanencia"
+    assert ia.Interaccion(None, {"modo_gesto": " Pinza "}).modo == "pinza"
+
+
+@prueba
+def permanencia_lee_al_detenerse_sin_pinza():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    p = por_id(d, "s1_p3")
+    s, t = quieto(ex, p["x1"], p["y1"], 0.3, pinza=False)       # aún no: hace falta medio segundo
+    assert voz.dichos == [] and not s.pinza and s.elemento_id == "s1_p3"
+    s, t = quieto(ex, p["x1"], p["y1"], 0.4, t, pinza=False)
+    assert voz.dichos == [(p["texto"], True)] and s.pinza, voz.dichos
+    s, t = quieto(ex, p["x1"], p["y1"], 2.0, t, pinza=False)    # sigue ahí: no lo repite
+    assert len(voz.dichos) == 1 and voz.detenciones == 0
+    # Con los dedos juntos funciona igual: la postura de la mano no importa.
+    voz2 = VozFalsa()
+    ex2 = quieta(d, voz2)
+    quieto(ex2, p["x1"], p["y1"], 0.7, pinza=True)
+    assert voz2.dichos == [(p["texto"], True)]
+
+
+@prueba
+def permanencia_en_silencio_al_moverse():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    a, b = por_id(d, "s1_p2"), por_id(d, "s1_p9")
+    _s, t = recorrer(ex, (a["x1"], a["y1"]), (b["x1"], b["y1"]), 40.0, 0.0, pinza=False)
+    assert voz.dichos == [], voz.dichos                        # pasó por encima de todo, sin hablar
+    _s, t = quieto(ex, b["x1"], b["y1"], 0.7, t, pinza=False)
+    assert [x for x, _i in voz.dichos] == [b["texto"]], voz.dichos
+
+
+@prueba
+def permanencia_tolera_el_temblor():
+    import random
+    rnd = random.Random(7)
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    p = por_id(d, "s1_p5")
+    for k in range(15):                                        # 1 s con ±2 mm de temblor y ruido
+        ex.actualizar(muestra(k / FPS, p["x1"] + rnd.uniform(-2, 2), p["y1"] + rnd.uniform(-2, 2),
+                              pinza=False))
+    assert [x for x, _i in voz.dichos] == [p["texto"]], voz.dichos
+
+
+@prueba
+def permanencia_otro_elemento_interrumpe():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    a, b = por_id(d, "s1_p3"), por_id(d, "s1_p9")
+    _s, t = quieto(ex, a["x1"], a["y1"], 0.7, pinza=False)
+    _s, t = recorrer(ex, (a["x1"], a["y1"]), (b["x1"], b["y1"]), 60.0, t, pinza=False)
+    _s, t = quieto(ex, b["x1"], b["y1"], 0.7, t, pinza=False)
+    assert voz.dichos == [(a["texto"], True), (b["texto"], True)], voz.dichos
+    assert voz.detenciones == 0                                # moverse no corta la frase
+
+
+@prueba
+def permanencia_parpadeo_y_retirar_la_mano():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    p = por_id(d, "s1_p6")
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.7, pinza=False)
+    for k in range(3):                                         # MediaPipe la pierde 200 ms
+        s = ex.actualizar(sin_mano(t + k / FPS))
+        assert s.elemento_id == "s1_p6"
+    t += 3 / FPS
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.7, t, pinza=False)
+    assert len(voz.dichos) == 1 and voz.detenciones == 0       # ni se repite ni se corta
+    for k in range(10):                                        # retira la mano: se calla una vez
+        s = ex.actualizar(sin_mano(t + k / FPS))
+    t += 10 / FPS
+    assert voz.detenciones == 1 and not s.pinza and s.elemento_id is None
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.7, t, pinza=False)   # vuelve y se detiene: se repite
+    assert [x for x, _i in voz.dichos] == [p["texto"], p["texto"]], voz.dichos
+
+
+@prueba
+def permanencia_fuera_de_la_placa():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    _s, t = recorrer(ex, (-60, 20), (-10, 300), 50.0, 0.0, pinza=False, dentro=False)
+    assert voz.dichos == []                                    # moviéndose fuera: nada
+    _s, t = quieto(ex, -10, 300, 3.0, t, pinza=False, dentro=False)
+    assert [x for x, _i in voz.dichos] == ["Fuera de la placa."], voz.dichos
+
+
+@prueba
+def pregunta_que_es_esto():
+    d = cargar("ejemplo_temperatura.csv")
+    ex = quieta(d)
+    assert ex.que_hay_aqui()[0].startswith("No veo tu mano")
+    p = por_id(d, "s1_p4")
+    quieto(ex, p["x1"], p["y1"], 0.2, pinza=False)               # sin esperar a la permanencia
+    assert ex.que_hay_aqui() == (p["texto"], "s1_p4")
+    voz = VozFalsa()
+    ex = quieta(d, voz)
+    quieto(ex, p["x1"], p["y1"], 0.2, pinza=False)
+    ex.que_hay_aqui()
+    quieto(ex, p["x1"], p["y1"], 0.7, 0.2, pinza=False)         # ya respondido: no lo repite
+    assert voz.dichos == [], voz.dichos
+    x, y = punto_vacio(ex)
+    _s, t = quieto(ex, x, y, 0.5, 1.0, pinza=False)
+    assert ex.que_hay_aqui() == ("Aquí no hay nada. Mueve el dedo hacia una línea, un punto o un eje.", None)
+    quieto(ex, -20, 40, 0.5, t, pinza=False, dentro=False)
+    assert ex.que_hay_aqui() == ("Tu dedo está fuera de la placa.", None)
+    assert ia.Interaccion(None, {}).que_hay_aqui()[1] is None
+
+
+@prueba
+def superposicion_segun_el_modo():
+    import numpy as np
+    d = cargar("ejemplo_temperatura.csv")
+    reg = Registro.desde_rect((0, 0, 330, 330), d.ancho_ref, d.alto_ref, d.estirar)
+    sup = eg.Superposicion()
+    sup.configurar(d, reg)
+    for modo in ("permanencia", "pinza"):
+        for activo in (False, True):
+            frame = np.zeros((360, 360, 3), np.uint8)
+            sup.dibujar(frame, "s1_p3", ((50.0, 50.0), (60.0, 50.0)), activo, "Punto", modo=modo)
+            assert frame.any()
+
+
+# ------------------------------------------------------------
 # Formato clásico (lienzo sin mm)
 # ------------------------------------------------------------
 @prueba
@@ -471,7 +635,7 @@ def formato_clasico_sigue_funcionando():
     texto = ("# titulo: Prueba\netiqueta,x,y,valor\nA,50,150,1\nB,150,100,2\nC,250,50,3\n")
     d = eg.interpretar_csv(texto)
     assert d.formato == "clasico"
-    ex = ia.Interaccion(VozFalsa(), eg.cargar_config())
+    ex = ia.Interaccion(VozFalsa(), dict(eg.cargar_config(), modo_gesto="pinza"))
     ex.configurar(d, (100, 50, 400, 300))
     b = next(e for e in d.elementos if e["tipo"] == "punto" and e["corto"].startswith("B"))
     s, _t = quieto(ex, b["x1"] + 1, b["y1"] + 1, 0.5)

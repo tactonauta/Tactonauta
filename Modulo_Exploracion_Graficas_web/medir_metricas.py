@@ -1855,7 +1855,7 @@ def prueba_falsos(ctx, segundos=15.0):
         return None
     det = ctx.detector()
     reg = ctx.registro()
-    sel = selector(ctx.cfg, ctx.datos, reg)
+    sel = selector(dict(ctx.cfg, modo_gesto="pinza"), ctx.datos, reg)   # esta prueba mide la pinza
     fases = {}
     for fase, msg in (("sin_pinza", f"Pinzas falsas. Durante {int(segundos)} segundos recorre la gráfica solo con "
                                     "el índice, con los dedos bien separados. Pulsa espacio para empezar."),

@@ -10,14 +10,16 @@ Firefox), servida por el propio programa solo en esta computadora (127.0.0.1):
 
     · Los botones, el cuadro del enlace y los ajustes son controles HTML de verdad: el lector
       de pantalla los lee, los lista y los recorre con sus teclas de siempre.
-    · Lo que dice el programa (avisos, guía del QR, narración de la gráfica con la pinza) va a
+    · Lo que dice el programa (avisos, guía del QR, narración de la gráfica) va a
       dos "regiones vivas" de la página (aria-live): lo dice el lector de pantalla, con su
       voz y su velocidad. Con JAWS en Windows, como antes, se le habla por su API.
     · Sin lector de pantalla, habla la voz propia del programa (pyttsx3), y al moverse entre
       los botones se dice cuál es, como en la ventana antigua.
 
-La cámara, la mano, el QR y la selección con la pinza son los mismos de siempre
-(vision.py, interaccion.py): aquí solo cambia la interfaz.
+La cámara, la mano, el QR y la selección son los de siempre (vision.py, interaccion.py).
+Para escuchar la gráfica basta con dejar el dedo índice quieto sobre un elemento (o, si se
+elige en Ajustes, juntar índice y medio, la pinza de antes), y se puede preguntar en voz alta
+"¿qué es esto?" (ordenes_voz.py, reconocimiento sin internet).
 
     python explorador_graficas_gui_qr.py           (abre esta interfaz)
     python explorador_graficas_gui_qr.py --ventana (la ventana antigua de tkinter)
@@ -54,6 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import explorador_graficas_gui_qr as eg
+import ordenes_voz as ov
 from explorador_graficas_gui_qr import (
     ARCHIVO_CONFIG, CARPETA, CARPETA_DATOS, ESQUINAS_HABLADAS, ORIENTACIONES,
     ErrorDatos, Interaccion, LectorJAWS, MotorVision, Voz,
@@ -73,20 +76,26 @@ ES_WINDOWS = sys.platform.startswith("win")
 ES_MAC = sys.platform == "darwin"
 TECLA_PEGAR = "Comando V" if ES_MAC else "Control V"
 
+# Uso con una sola tecla (cualquiera): pensado para que nadie tenga que buscar Enter, las
+# flechas ni ninguna tecla concreta. Tocar = lo siguiente que tiene sentido; mantener pulsada
+# ("tecla_larga_s", 1,5 s) = cambiar de lámina. Lo demás queda en "Más opciones".
 INSTRUCCIONES_WEB = (
-    "Bienvenido al explorador de gráficas con textura. Hay tres formas de cargar la gráfica: "
-    "pegar su enlace, escanear el código QR impreso con la cámara del explorador, o escanearlo con tu "
-    "celular. Muévete con Tab entre los botones y pulsa Enter para elegir. Cuando la gráfica esté "
-    "cargada, el botón Empezar abre la cámara. Escape cierra el panel abierto.")
+    "Explorador de gráficas. Pon la lámina frente a la cámara, con su código QR en la esquina de arriba "
+    "a la izquierda, y pulsa cualquier tecla para empezar. No hace falta buscar ninguna tecla en especial.")
 
-AYUDA_CAMARA_WEB = (
-    "Pantalla de la cámara. Para escuchar la gráfica, junta las puntas del índice y del dedo medio sobre "
-    "un elemento; un instante con los dedos separados no corta el audio, y al separarlos del todo se "
-    "calla. Si sigues una curva y llegas a un cruce, se sigue la misma curva y se avisa con qué serie se "
-    "cruza. Los botones de esta pantalla son: Empezar exploración, Repetir descripción, Autodetectar "
-    "placa, Calibrar la placa, Orientación de la cámara, Luz automática y Volver al inicio. "
-    "Si tu lector de pantalla deja pasar las letras, también sirven estas teclas: R repetir, "
-    "A autodetectar, C calibrar, O orientación, L luz, más y menos el tamaño del video, Escape volver.")
+# Cómo se pide la lectura (interaccion.py, "modo_gesto"): dedo quieto (por defecto) o pinza.
+GESTO = {
+    "permanencia": "Recorre la lámina con el dedo índice y déjalo quieto un momento sobre lo que quieras "
+                   "escuchar.",
+    "pinza": "Junta las puntas del índice y del dedo medio sobre la lámina para escuchar lo que tocas; "
+             "sepáralas para silenciar.",
+}
+TECLAS_CAMARA = ("Toca cualquier tecla para repetir la descripción; mantenla pulsada para cambiar de lámina.")
+PREGUNTA_VOZ = "También puedes preguntar en voz alta: qué es esto."
+
+GUIA_QR = ("Estoy buscando el código QR de la lámina. Ponla frente a la cámara, con el código en la esquina de "
+           "arriba a la izquierda, y no lo tapes con la mano. Te aviso cuando lo lea.")
+
 
 
 # ============================================================
@@ -130,6 +139,7 @@ class VozWeb(Voz):
     PREFERENCIAS = ("auto", "pagina", "jaws", "propia")
 
     def __init__(self, enviar, cfg, al_cambiar=None):
+        self.escucha = None                    # OrdenesVoz: se le cuenta lo que se dice (eco)
         self._enviar = enviar                  # función(dict) → a las páginas abiertas
         self._al_cambiar = al_cambiar          # avisa a la interfaz si cambia la salida
         self.lector_visto = lector_de_pantalla_activo()
@@ -173,6 +183,11 @@ class VozWeb(Voz):
 
     def usa_lector(self):
         return self.salida() != "propia"
+
+    def decir(self, texto, interrumpir=False, esencial=False):
+        if texto and self.escucha is not None and (esencial or self.interfaz_activa):
+            self.escucha.oido(texto)           # lo que suena por los altavoces no es una orden
+        super().decir(texto, interrumpir, esencial)
 
     def _al_lector(self, texto, interrumpir):
         if self.salida() == "pagina":
@@ -305,6 +320,13 @@ class Controlador:
         self.voz = VozWeb(self._a_la_pagina, self.cfg,
                           al_cambiar=lambda: self.cola.put(("llamar", self._nada)))
         self.voz.interfaz_activa = bool(self.cfg.get("voz_interfaz", True))
+        for clave, valor in ov.DEFECTO.items():
+            self.cfg.setdefault(clave, valor)
+        self.ordenes = ov.OrdenesVoz(
+            self.cfg, al_oir=lambda orden: self.cola.put(("llamar", self._orden_voz, orden)),
+            al_cambiar=lambda: self.cola.put(("llamar", self._nada)),
+            avisar=lambda texto: self.cola.put(("llamar", self._mensaje, texto)))
+        self.voz.escucha = self.ordenes
         self.motor = None
         self.datos = None
         self.pantalla = "inicio"               # inicio | camara
@@ -347,6 +369,8 @@ class Controlador:
             print("Configuración:", ARCHIVO_CONFIG)
             print("Datos descargados:", CARPETA_DATOS)
             print("Modelo de la mano:", ruta_modelo_mano(self.cfg))
+            if self.cfg.get("ordenes_voz", True):
+                self.ordenes.iniciar()             # micrófono: solo en este equipo, sin internet
         self.difusor.al_conectar = lambda: self.cola.put(("llamar", self._pagina_conectada))
 
     # ---------- hilos ----------
@@ -491,7 +515,95 @@ class Controlador:
             "rutas": {"config": ARCHIVO_CONFIG, "datos": CARPETA_DATOS},
             "windows": ES_WINDOWS,
             "confirmar_cierre": bool(self._t_cerrar and time.time() - self._t_cerrar < 8),
+            "zona": self._textos_zona(),
+            "ordenes_voz": {"activo": bool(self.cfg.get("ordenes_voz", True)), "estado": self.ordenes.estado},
+            "modo_gesto": self._modo_gesto(),
+            "tecla_larga_ms": int(1000 * float(self.cfg.get("tecla_larga_s", 1.5) or 1.5)),
         }
+
+    def _textos_zona(self):
+        """Lo que se ve (en grande) y lo que hace una tecla en cada momento."""
+        titulo = self.datos.titulo if self.datos is not None else ""
+        if self.pantalla == "inicio":
+            return {"titulo": "Pulsa cualquier tecla para empezar",
+                    "ayuda": "Pon la lámina frente a la cámara, con su código QR en la esquina de arriba a la izquierda."}
+        if self.fase == "qr":
+            return {"titulo": "Buscando el código de la lámina",
+                    "ayuda": "Toca una tecla para repetir la indicación."}
+        if self.fase in ("qr_cargando", "qr_listo"):
+            return {"titulo": "Cargando la gráfica…", "ayuda": "Un momento."}
+        if self.calibrando:
+            return {"titulo": "Calibrando la placa",
+                    "ayuda": "Una persona vidente marca las cuatro esquinas sobre el video."}
+        gesto = ("Deja el dedo quieto sobre la lámina para escuchar. " if self._modo_gesto() == "permanencia"
+                 else "Junta índice y medio para escuchar. ")
+        return {"titulo": f"Explorando: {titulo}" if titulo else "Explorando",
+                "ayuda": gesto + "Toca una tecla: repetir la descripción. Mantenla pulsada: cambiar de lámina."
+                + (" Pregunta en voz alta: «¿qué es esto?»." if self._escucha_ordenes() else "")}
+
+    # ---------- gesto y órdenes de voz ----------
+    def _modo_gesto(self):
+        m = str(self.cfg.get("modo_gesto") or "").strip().lower()
+        return m if m in GESTO else "permanencia"
+
+    def _escucha_ordenes(self):
+        return bool(self.cfg.get("ordenes_voz", True)) and self.ordenes.estado in ("escuchando", "preparando")
+
+    def _texto_inicio_exploracion(self):
+        return ("Ya puedes explorar. " + GESTO[self._modo_gesto()] + " " + TECLAS_CAMARA
+                + (" " + PREGUNTA_VOZ if self._escucha_ordenes() else ""))
+
+    def _ayuda_camara(self):
+        return (GESTO[self._modo_gesto()] + " " + TECLAS_CAMARA
+                + (" " + ov.AYUDA_ORDENES if self._escucha_ordenes() else ""))
+
+    def _orden_voz(self, orden):
+        """Una orden dicha en voz alta (ordenes_voz.py). Hace lo mismo que la tecla, salvo
+        "¿qué es esto?", que lee lo que hay bajo el dedo ahora mismo."""
+        if self._t_cerrar:
+            self._t_cerrar = 0.0
+        if orden == "silencio":
+            self.voz.detener()
+        elif orden == "ayuda":
+            self.voz.decir(ov.AYUDA_ORDENES, interrumpir=True, esencial=True)
+        elif orden == "otra":
+            self._tecla_larga()
+        elif self.pantalla == "inicio":
+            if orden == "empezar":
+                self._tecla()
+            else:
+                self.voz.decir(INSTRUCCIONES_WEB + " También puedes decir: empieza.", interrumpir=True,
+                               esencial=True)
+        elif orden == "que_es" and self.fase == "explorando" and not self.calibrando:
+            it = getattr(self.motor, "interaccion", None)
+            texto = it.que_hay_aqui()[0] if it is not None else "Un momento: la cámara se está preparando."
+            self.voz.decir(texto, interrumpir=True, esencial=True)
+        else:
+            self._tecla()                  # repite, empieza, o "qué es esto" antes de explorar
+
+    def _fijar_ordenes_voz(self, valor):
+        activo = bool(valor)
+        self.cfg["ordenes_voz"] = activo
+        guardar_config(self.cfg)
+        if activo:
+            self.ordenes.iniciar()
+            self.voz.decir("Órdenes de voz activadas. " + ov.AYUDA_ORDENES, interrumpir=True, esencial=True)
+        else:
+            self.ordenes.parar()
+            self.voz.decir("Órdenes de voz desactivadas. El micrófono queda apagado.", interrumpir=True,
+                           esencial=True)
+
+    def _fijar_modo_gesto(self, valor):
+        valor = str(valor or "").strip().lower()
+        if valor not in GESTO:
+            return
+        self.cfg["modo_gesto"] = valor
+        guardar_config(self.cfg)
+        it = getattr(self.motor, "interaccion", None)
+        if it is not None:
+            it.reiniciar()                 # lee cfg en cada frame: el cambio vale ya
+        self.voz.decir(("Modo dedo quieto. " if valor == "permanencia" else "Modo pinza. ") + GESTO[valor],
+                       interrumpir=True, esencial=True)
 
     # ---------- mensajes ----------
     def _mensaje(self, texto, tipo="info", hablar=True, interrumpir=True):
@@ -509,10 +621,7 @@ class Controlador:
             return
         self._bienvenida_dicha = True
         if self.voz.salida() == "propia":
-            if self.voz.interfaz_activa:
-                self.voz.decir(INSTRUCCIONES_WEB, interrumpir=True)
-            else:
-                self.voz.decir("Explorador de gráficas abierto.", interrumpir=True, esencial=True)
+            self.voz.decir(INSTRUCCIONES_WEB, interrumpir=True, esencial=True)
             self._despues(0.4, self._comprobar_voz, 0)
 
     def _comprobar_voz(self, intentos):
@@ -539,6 +648,8 @@ class Controlador:
         if self._t_cerrar and nombre not in ("cerrar_programa", "foco"):
             self._t_cerrar = 0.0
         acciones = {
+            "tecla": self._tecla,
+            "tecla_larga": self._tecla_larga,
             "opcion_enlace": self._opcion_enlace,
             "verificar": lambda: self._verificar_enlace(p.get("texto", "")),
             "empezar_enlace": lambda: self._empezar_desde_enlace(p.get("texto")),
@@ -562,6 +673,8 @@ class Controlador:
             "instrucciones": self._leer_instrucciones,
             "voz_interfaz": lambda: self._fijar_voz_interfaz(p.get("valor")),
             "preferencia_voz": lambda: self._cambiar_preferencia_voz(p.get("valor")),
+            "ordenes_voz": lambda: self._fijar_ordenes_voz(p.get("valor")),
+            "modo_gesto": lambda: self._fijar_modo_gesto(p.get("valor")),
             "abrir_config": self._abrir_carpeta_config,
             "cerrar_programa": self._pedir_cierre,
             "foco": lambda: self._anunciar_foco(p.get("aviso", ""), p.get("disponible", True)),
@@ -572,6 +685,28 @@ class Controlador:
             print("Aviso: acción desconocida desde la página:", nombre)
             return
         f()
+
+    def _tecla(self):
+        """Cualquier tecla, tocada: lo siguiente que tiene sentido en cada momento."""
+        if self.pantalla == "inicio":
+            self._abrir_camara("qr")                  # empezar = buscar el código de la lámina
+        elif self.fase == "qr":
+            self.voz.decir(GUIA_QR, interrumpir=True, esencial=True)
+        elif self.fase in ("qr_cargando", "qr_listo"):
+            self.voz.decir("Ya leí el código; estoy cargando la gráfica. Un momento.", interrumpir=True, esencial=True)
+        elif self.calibrando:
+            self.voz.decir(self.mensaje["texto"] or "Calibrando la placa.", interrumpir=True, esencial=True)
+        else:
+            self._repetir_descripcion()
+
+    def _tecla_larga(self):
+        """Cualquier tecla, mantenida: cambiar de lámina (volver a buscar un código QR)."""
+        if self.pantalla == "inicio":
+            self._abrir_camara("qr")
+        elif self.fase == "qr":
+            self.voz.decir("Ya estoy buscando el código de una lámina. " + GUIA_QR, interrumpir=True, esencial=True)
+        else:
+            self._abrir_camara("qr", aviso="Cambiar de lámina.")
 
     def _anunciar_foco(self, aviso, disponible):
         """Solo con la voz propia: la persona movió el foco con Tab y no hay lector que lo diga."""
@@ -589,7 +724,7 @@ class Controlador:
         self.voz.decir(f"{nombre}: no está disponible todavía.{ayuda}", interrumpir=True, esencial=True)
 
     def _leer_instrucciones(self):
-        texto = AYUDA_CAMARA_WEB if self.pantalla == "camara" else INSTRUCCIONES_WEB
+        texto = self._ayuda_camara() if self.pantalla == "camara" else INSTRUCCIONES_WEB
         self.voz.decir(texto, interrumpir=True, esencial=True)
 
     def _fijar_voz_interfaz(self, valor):
@@ -822,7 +957,8 @@ class Controlador:
         self._lanzar_carga(texto, "celular")
 
     # ---------- cámara ----------
-    def _abrir_camara(self, modo):
+    def _abrir_camara(self, modo, aviso=None):
+        """'aviso': lo que se dice antes (p. ej. "Gráfica cargada: ...")."""
         self._detener_camara()
         if self.servidor_celular is not None:
             self._cerrar_celular()
@@ -847,21 +983,18 @@ class Controlador:
         self.fase = "qr" if modo == "qr" else "explorando"
         self.comenzar = False
         self.elemento = ""
+        self._dar_foco("zona")
         if modo == "qr":
-            self._dar_foco("btn-volver")
-            self._mensaje("Cámara activada. Muestra a la cámara el código QR impreso en la gráfica. "
-                          "Te guiaré con la voz.")
+            self._mensaje(((aviso + " ") if aviso else "") + "Cámara encendida. " + GUIA_QR)
         else:
-            self._anunciar_inicio_exploracion()
+            self._anunciar_inicio_exploracion(aviso)
 
     def _crear_interaccion(self, detector, avisar):
         return Interaccion(self.voz, self.cfg, avisar)
 
-    def _anunciar_inicio_exploracion(self):
-        self._dar_foco("btn-repetir")
-        self._mensaje("Exploración iniciada. Coloca la gráfica frente a la cámara. Junta las puntas del dedo "
-                      "medio y el índice sobre un punto, una curva, un eje, un texto o la leyenda para escuchar "
-                      "su información; sepáralas para silenciar.")
+    def _anunciar_inicio_exploracion(self, aviso=None):
+        self._dar_foco("zona")
+        self._mensaje(((aviso + " ") if aviso else "") + self._texto_inicio_exploracion(), "ok" if aviso else "info")
         if self.datos is not None:                  # se dice a continuación, sin cortar lo anterior
             self.voz.decir(self.datos.resumen(), esencial=True)
 
@@ -886,21 +1019,21 @@ class Controlador:
         self.pantalla = "inicio"
         self._detener_camara()
         self.elemento = ""
-        self._dar_foco("btn-enlace")
-        self._mensaje("Has vuelto al inicio. La cámara está apagada.")
+        self._dar_foco("zona")
+        self._mensaje("Has vuelto al inicio. La cámara está apagada. Pulsa cualquier tecla para empezar.")
 
-    def _comenzar_exploracion(self):
+    def _comenzar_exploracion(self, aviso=None):
         if self.motor is None or self.datos is None or not self.comenzar:
             self._no_disponible("Empezar exploración")
             return
         if self._motor_celular:                     # el QR se leyó con el celular como webcam
-            self._abrir_camara("explorar")
+            self._abrir_camara("explorar", aviso)
             return
         self.motor.set_datos(self.datos)
         self.motor.set_modo("explorar")
         self.fase = "explorando"
         self.comenzar = False
-        self._anunciar_inicio_exploracion()
+        self._anunciar_inicio_exploracion(aviso)
 
     def _repetir_descripcion(self):
         if self.datos is not None:
@@ -1048,7 +1181,11 @@ class Controlador:
         placa, de la calibración con clics o de la corrección con el QR (igual que la ventana)."""
         origen = info["origen"]
         if not info["ok"]:
-            if origen == "autodeteccion":
+            if origen == "autodeteccion" and info.get("dudosa"):
+                self._mensaje("La placa se confunde con algo claro o un reflejo que llega al borde de la imagen; "
+                              "sigo con la calibración anterior. Aleja la placa de ese borde o tapa el reflejo con "
+                              "algo oscuro y vuelve a autodetectar, o calibra con ayuda.", "error")
+            elif origen == "autodeteccion":
                 self._mensaje("No pude detectar la placa. Comprueba que se vea entera y sin la mano encima, "
                               "mejora la iluminación, o usa calibrar con ayuda.", "error")
             elif origen == "inicio" and info.get("guardada_otra_camara"):
@@ -1118,28 +1255,21 @@ class Controlador:
         self.datos = datos
         aviso = " Sin conexión: usé la última copia guardada." if datos.origen == "copia local" else ""
         resumen = f"{datos.resumen_corto()}.{aviso}"
+        # Se empieza a explorar solo: nadie tiene que buscar Enter ni un botón "Empezar".
         if origen == "celular":
             if self.servidor_celular is not None:     # ya no hace falta: se apaga la página del celular
                 self.servidor_celular.detener()
                 self.servidor_celular = None
-            self.fase = "inicio"
-            self.celular["empezar"] = True
-            self.panel_celular = True
-            self._dar_foco("btn-empezar-celular")
-            self._mensaje(f"La información de la gráfica está cargada. {resumen} "
-                          "Pulsa Enter para abrir la cámara y empezar la exploración.", "ok")
+            self._abrir_camara("explorar", f"Gráfica cargada: {resumen}")
             return
         if origen == "enlace":
             self._enlace_validado = entrada
             self.empezar_enlace = True
-            self._dar_foco("btn-empezar")
-            self._mensaje(f"Enlace válido. Gráfica: {resumen} Pulsa Enter para empezar.", "ok")
+            self._abrir_camara("explorar", f"Enlace válido. Gráfica cargada: {resumen}")
         else:
             self.fase = "qr_listo"
             self.comenzar = True
-            self._dar_foco("btn-comenzar")
-            self._mensaje(f"La información de la gráfica está cargada. {resumen} "
-                          "Pulsa Enter para empezar la exploración.", "ok")
+            self._comenzar_exploracion(f"Gráfica cargada: {resumen}")
 
     def _datos_error(self, msg, origen, entrada=None):
         if origen == "enlace" and entrada is not None and entrada != self._enlace_en_carga:
@@ -1169,6 +1299,7 @@ class Controlador:
             self.servidor_celular.detener()
             self.servidor_celular = None
         self._detener_camara()
+        self.ordenes.parar()
         self.voz.cerrar()
         self.difusor.difundir({"t": "cerrado"})
         self.cerrado.set()

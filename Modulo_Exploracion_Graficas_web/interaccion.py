@@ -8,12 +8,22 @@ Decide qué elemento de la gráfica se anuncia. Trabaja directamente en milímet
 de la placa: recibe una vision.MuestraMano por frame y devuelve una Seleccion
 (contrato con la Persona A: configurar(datos, registro) y actualizar(muestra)).
 
+Hay dos formas de pedir que se lea lo que está bajo el dedo ('modo_gesto'):
+
+    · "permanencia" (dedo quieto, el modo por defecto): se mueve la mano con libertad y en
+      silencio; al dejar la yema del índice quieta un momento (permanencia_ms) sobre un
+      elemento, se lee. Es el gesto de CamIO (Coughlan y otros) y de Tactile Graphics Helper
+      (Fusco y Morash, 2015): no hay que aprender ninguna postura de la mano.
+    · "pinza": se lee mientras las puntas del índice y del medio están juntas (como antes).
+
 Cada frame pasa por estos pasos:
 
-    1. Pinza       distancia índice–medio dividida por el largo de la palma (no depende
-                   de lo lejos que esté la cámara), con dos umbrales (histéresis: uno
+    1. Gesto       modo pinza: distancia índice–medio dividida por el largo de la palma (no
+                   depende de lo lejos que esté la cámara), con dos umbrales (histéresis: uno
                    para cerrar y otro, más alto, para abrir) y un tiempo de gracia: un
                    instante con los dedos separados o sin ver la mano no corta el audio.
+                   Modo permanencia: se mira si la yema (ya suavizada) sigue dentro de un
+                   círculo pequeño (quieto_radio_mm) desde hace permanencia_ms.
     2. Suavizado   filtro "1 euro" sobre la yema del índice: quieto quita el temblor,
                    en movimiento casi no retrasa.
     3. Búsqueda    elementos al alcance (cada uno con su radio en mm):
@@ -25,9 +35,12 @@ Cada frame pasa por estos pasos:
                      · cruces: se conserva la serie que se venía siguiendo;
                      · el elemento actual tiene un pequeño margen extra (histéresis).
     4. Estabilidad un cambio de elemento se acepta solo si se mantiene unos ms.
-    5. Narración   con la pinza cerrada, al cambiar de elemento se interrumpe lo que se
-                   estaba diciendo y se lee el nuevo; se avisa el cruce con otra serie y
-                   cuando la yema sale de la placa. Al soltar la pinza se calla.
+    5. Narración   modo pinza: con la pinza cerrada, al cambiar de elemento se interrumpe lo
+                   que se estaba diciendo y se lee el nuevo; se avisa el cruce con otra serie
+                   y cuando la yema sale de la placa. Al soltar la pinza se calla.
+                   Modo permanencia: lo mismo, pero solo cuando el dedo se detiene. Un
+                   elemento no se repite mientras el dedo siga en él; para oírlo otra vez se
+                   levanta el dedo o se pregunta "¿qué es esto?" (que_hay_aqui()).
 
 Todas las constantes se pueden cambiar en config_exploracion.json (ver DEFECTO).
 Este módulo solo importa vision.py (nada del explorador: no hay importaciones circulares).
@@ -53,7 +66,13 @@ TIPOS_DATOS = ("punto", "curva", "tramo", "barra")
 TIPOS_LINEA = ("curva", "tramo")
 PX_POR_MM_CLASICO = 1.5   # formato clásico (lienzo sin mm): escala supuesta de la hoja de siempre
 
+MODOS_GESTO = ("permanencia", "pinza")
+
 DEFECTO = {
+    # --- cómo se pide la lectura: "permanencia" (dedo quieto) o "pinza" ---
+    "modo_gesto": "permanencia",
+    "permanencia_ms": 500,          # dedo quieto durante esto: se lee lo que hay debajo
+    "quieto_radio_mm": 5.0,         # 'quieto' = la yema no se aleja más que esto (temblor y ruido)
     # --- radios de alcance, en mm de la placa (formato handtracking) ---
     "radio_punto_mm": 7.0,          # como mucho; con puntos de la misma serie muy juntos se reduce
     "radio_punto_min_mm": 3.0,
@@ -84,10 +103,10 @@ DEFECTO = {
     "palma_min_mm": 45.0,           # palma (muñeca–base del medio) plausible en la placa
     "palma_max_mm": 160.0,
     "gracia_pinza_ms": 250,         # dedos separados durante menos de esto: la pinza sigue cerrada
-    "gracia_mano_ms": 300,          # mano perdida durante menos de esto: tampoco se corta
+    "gracia_mano_ms": 300,          # mano perdida durante menos de esto: no se olvida nada
     # --- narración ---
     "interrumpir_narracion": True,  # un elemento nuevo corta la frase anterior
-    "callar_al_soltar": True,       # al soltar la pinza se corta el audio
+    "callar_al_soltar": True,       # al soltar la pinza (o al retirar la mano) se corta el audio
     "anunciar_cruces": True,        # "Cruce con ..." al pasar por un cruce de series
     "cruce_mm": 3.0,                # distancia al punto de cruce para avisarlo
     "avisar_fuera_placa": True,     # "Fuera de la placa" con la pinza cerrada fuera de ella
@@ -151,7 +170,8 @@ def es_dato(e):
 # ============================================================
 @dataclass
 class Seleccion:
-    """Lo que decide la interacción en cada frame (contrato con la Persona A)."""
+    """Lo que decide la interacción en cada frame (contrato con la Persona A).
+    'pinza' significa 'audio activo': la pinza cerrada o, en el modo permanencia, el dedo quieto."""
     pinza: bool
     elemento_id: str | None
     candidatos: list = field(default_factory=list)    # lo que estaba al alcance, para depurar cruces
@@ -271,6 +291,11 @@ class Interaccion:
     def _en_mm(self):
         return self.datos is None or self.datos.formato == "handtracking"
 
+    @property
+    def modo(self):
+        m = str(self.c("modo_gesto") or "").strip().lower()
+        return m if m in MODOS_GESTO else DEFECTO["modo_gesto"]
+
     def _mm(self, clave):
         """Una distancia de la configuración (en mm) en unidades del lienzo. En el formato
         clásico no se sabe cuánto mide el lienzo: se supone la escala de la hoja de siempre."""
@@ -371,6 +396,11 @@ class Interaccion:
         self._cruces_dichos = set()
         self._t_fuera, self._t_aviso_fuera = None, -math.inf
         self.t_mano = time.time()
+        self._ancla = None               # permanencia: (x, y, t) donde se detuvo la yema
+        self.quieto = False              # permanencia: la yema lleva permanencia_ms quieta
+        self._fuera_dicho = False        # permanencia: 'Fuera de la placa' ya dicho en esta parada
+        self._dentro = True              # la yema estaba sobre la placa en el último frame
+        self._escuchando = False         # permanencia: se ha leído algo desde que llegó la mano
 
     def cerrar(self):
         pass
@@ -484,8 +514,14 @@ class Interaccion:
         candidatos = []
         hay = (muestra is not None and muestra.indice_mm is not None and muestra.medio_mm is not None
                and self.datos is not None)
-        self._actualizar_pinza(muestra if hay else None, t)
+        permanencia = self.modo == "permanencia"
+        if permanencia:
+            self.pinza = False
+        else:
+            self._actualizar_pinza(muestra if hay else None, t)
         if hay:
+            self._t_ultima_mano = t
+            self._dentro = bool(muestra.dentro_placa)
             self.t_mano = time.time()
             x, y = muestra.indice_mm
             if self.filtro.t is not None and t - self.filtro.t > self.c("gracia_mano_ms") / 1000.0:
@@ -498,14 +534,38 @@ class Interaccion:
             e = self.estable
             if e is not None and es_dato(e) and e.get("serie"):
                 self._serie, self._t_serie = e["serie"], t
-        elif not self.pinza:
+        elif not (self.pinza or (permanencia and self._en_gracia(t))):
             # Mano perdida más allá de la gracia: se olvida el elemento (la serie caduca sola).
             self.estable, self._pendiente, self.posicion = None, None, None
             self.filtro.reiniciar()
-        self.audio_activado = self.pinza
-        self._narrar(muestra if hay else None, t)
+        if permanencia:
+            self._actualizar_permanencia(hay, t)
+            self.audio_activado = self.quieto
+            self._narrar_permanencia(muestra if hay else None, t)
+        else:
+            self.audio_activado = self.pinza
+            self._narrar(muestra if hay else None, t)
         ident = self.estable["id"] if self.estable is not None else None
-        return Seleccion(self.pinza, ident, candidatos)
+        return Seleccion(self.audio_activado, ident, candidatos)
+
+    def _en_gracia(self, t):
+        """La mano se vio hace menos de gracia_mano_ms (un parpadeo del detector no cuenta)."""
+        return (self._t_ultima_mano is not None
+                and (t - self._t_ultima_mano) * 1000 < self.c("gracia_mano_ms"))
+
+    # ---------- permanencia (dedo quieto) ----------
+    def _actualizar_permanencia(self, hay, t):
+        """'quieto' se activa cuando la yema suavizada lleva permanencia_ms dentro de un
+        círculo de quieto_radio_mm. Al salir del círculo empieza una parada nueva."""
+        if not hay:
+            if not self._en_gracia(t):
+                self._ancla, self.quieto = None, False
+            return
+        x, y = self.posicion
+        if self._ancla is None or distancia(x, y, self._ancla[0], self._ancla[1]) > self._mm("quieto_radio_mm"):
+            self._ancla, self.quieto, self._fuera_dicho = (x, y, t), False, False
+            return
+        self.quieto = (t - self._ancla[2]) * 1000 >= self.c("permanencia_ms")
 
     # ---------- narración ----------
     def _decir(self, texto, interrumpir):
@@ -532,6 +592,53 @@ class Interaccion:
         if m is not None and self.c("avisar_fuera_placa"):
             self._narrar_fuera(m, t)
         self.pinza_antes = True
+
+    def _narrar_permanencia(self, m, t):
+        """Modo permanencia: se habla solo con el dedo quieto. Moverse no corta lo que se está
+        diciendo; una parada sobre otro elemento sí (interrumpir_narracion)."""
+        if self._ancla is None:                          # la mano se fue (más allá de la gracia)
+            if self._escuchando and self.c("callar_al_soltar"):
+                self.voz.detener()
+            self._escuchando = False
+            self.anterior = None
+            self._cruces_dichos.clear()
+            return
+        e = self.estable
+        if e is None:
+            self.anterior = None                         # al volver al mismo elemento, se repite
+        if not self.quieto:
+            return
+        if e is not None and e["id"] != self.anterior:
+            interrumpir = bool(self.c("interrumpir_narracion"))
+            if interrumpir or not self.voz.hablando.is_set():
+                self._decir(e["texto"], interrumpir)
+                self.anterior = e["id"]
+                self._escuchando = True
+        if e is not None and self.c("anunciar_cruces"):
+            self._narrar_cruce(e)
+        if (m is not None and not m.dentro_placa and not self._fuera_dicho
+                and self.c("avisar_fuera_placa")
+                and t - self._t_aviso_fuera >= float(self.c("fuera_placa_cada_s"))):
+            self._fuera_dicho, self._t_aviso_fuera = True, t
+            self._decir("Fuera de la placa.", interrumpir=False)
+            self._escuchando = True
+
+    # ---------- pregunta "¿qué es esto?" ----------
+    def que_hay_aqui(self):
+        """Texto para responder a '¿qué es esto?' con lo que hay bajo la yema ahora mismo
+        (se puede llamar desde otro hilo: solo lee). Devuelve (texto, id del elemento o None)."""
+        if self.datos is None:
+            return "Todavía no hay una gráfica cargada.", None
+        pos, estable = self.posicion, self.estable
+        if pos is None:
+            return "No veo tu mano. Pon el dedo índice sobre la lámina.", None
+        if not self._dentro:
+            return "Tu dedo está fuera de la placa.", None
+        e = estable if estable is not None else self._buscar(pos[0], pos[1])
+        if e is None:
+            return "Aquí no hay nada. Mueve el dedo hacia una línea, un punto o un eje.", None
+        self.anterior = e["id"]
+        return e["texto"], e["id"]
 
     def _narrar_cruce(self, e):
         """Una vez por cruce (hasta soltar la pinza): 'Cruce con <la otra serie>'."""
