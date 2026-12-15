@@ -304,6 +304,53 @@ def main():
     comprobar("no lo confunde con un driver que ignora y llega a la buena", luz.controla_camara and cam.exp in buenas,
               f"exposición {cam.exp:g} (buenas {sorted(buenas)})")
 
+    # ---- 5b. Luz extra (6.3) ----
+    print("5b. Luz extra: con muy poca luz entra más, aunque baje a 15 fps")
+
+    class CamaraLenta(CamaraSimulada):
+        def fps(self):
+            return 15.0
+
+    for baja_desde, normal in ((-5, -6), (-4, -5)):            # 15 fps desde -5 o solo desde -4
+        for ev in (-5.0, -4.0):
+            res = {}
+            for extra in (False, True):
+                cam = CamaraSimulada(img, ev, fps_bajan_desde=baja_desde, rng=np.random.default_rng(21))
+                luz = vi.AutoLuz(dict(CFG, luz_extra=extra), escala="log2", depurar=False)
+                luz.iniciar(-6, ahora=0.0)
+                crudo, _s, hist = correr(cam, luz, 14.0, roi)
+                res[extra] = (cam.exp, calidad(crudo, roi)["mediana"], cambios_desde(hist, hist[0][0] + 9.0), luz.extra)
+            comprobar(f"luz {ev:+.0f}, 15 fps desde {baja_desde}: sube de {normal} a -4 y se queda quieta",
+                      res[True][0] == -4 and res[False][0] == normal and res[True][2] == 0 and res[True][3],
+                      f"gris {res[False][1]:.0f} → {res[True][1]:.0f}; exposición {res[False][0]:g} → {res[True][0]:g}")
+    cam = CamaraSimulada(img, -5.0, fps_bajan_desde=-5, rng=np.random.default_rng(22))
+    luz = vi.AutoLuz(CFG, escala="log2", depurar=False)
+    luz.iniciar(-6, ahora=0.0)
+    correr(cam, luz, 10.0, roi)
+    cam.luz_ev = -1.0                                          # encienden la lámpara
+    _c, _s, hist = correr(cam, luz, 10.0, roi)
+    comprobar("al volver la luz, vuelve sola a los fps normales", cam.exp <= -6 and not luz.extra and cam.fps() == 30.0
+              and cambios_desde(hist, hist[0][0] + 6.0) == 0, f"exposición {cam.exp:g}")
+    cam = CamaraSimulada(img, 0.0, fps_bajan_desde=-5, rng=np.random.default_rng(23))
+    luz = vi.AutoLuz(CFG, escala="log2", depurar=False)
+    luz.iniciar(-6, ahora=0.0)
+    usada = []
+    correr(cam, luz, 10.0, roi, alcance=lambda c: usada.append(luz.extra))
+    comprobar("con luz normal no se usa", not any(usada))
+    cam = CamaraLenta(img, -2.5, rng=np.random.default_rng(24))
+    luz = vi.AutoLuz(CFG, escala="log2", depurar=False)
+    luz.iniciar(-6, ahora=0.0)
+    _c, _s, hist = correr(cam, luz, 12.0, roi)
+    comprobar("en una cámara que siempre va a 15 fps, -4 se usa sin avisos (no cuesta fps)",
+              cam.exp == -4 and not luz.extra and cambios_desde(hist, hist[0][0] + 8.0) == 0, f"exposición {cam.exp:g}")
+    for ev in np.arange(-5.0, -0.9, 1.0):                        # en ninguna luz se queda saltando
+        cam = CamaraSimulada(img, float(ev), fps_bajan_desde=-5, rng=np.random.default_rng(25))
+        luz = vi.AutoLuz(CFG, escala="log2", depurar=False)
+        luz.iniciar(-6, ahora=0.0)
+        _c, _s, hist = correr(cam, luz, 18.0, roi)
+        n = cambios_desde(hist, hist[0][0] + 10.0)
+        comprobar(f"luz {ev:+.1f}: sin vaivén", n == 0, f"exposición {cam.exp:g}, cambios tardíos {n}")
+
     # ---- 6. Avisos y otros ----
     print("6. Avisos, desactivar y costo")
     cam = CamaraSimulada(img, 7.5, rng=np.random.default_rng(8))      # sol + reflejo: ni con -12 alcanza
@@ -318,7 +365,7 @@ def main():
     luz.iniciar(-6, ahora=0.0)
     avisos = []
     correr(cam, luz, 12.0, roi, alcance=lambda c: avisos.append(luz.tomar_aviso()))
-    comprobar("avisa una vez de que hay poca luz", [x for x in avisos if x] == ["oscuro"],
+    comprobar("avisa una vez de que deja entrar más luz y, si ni así alcanza, de que hay poca", [x for x in avisos if x] == ["extra", "oscuro"],
               f"avisos {[x for x in avisos if x]}")
     cam = CamaraSimulada(img, 0.0, rng=np.random.default_rng(10))
     luz = vi.AutoLuz(CFG, escala="log2", depurar=False)

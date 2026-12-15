@@ -61,6 +61,7 @@ def cargar(nombre):
 
 def nueva(datos, voz=None, **cfg):
     base = eg.cargar_config()
+    base["activacion"] = "pinza"           # las pruebas de siempre son de la pinza; las de los otros modos lo dicen
     base.update(cfg)
     ex = ia.Interaccion(voz or VozFalsa(), base)
     ex.configurar(datos, Registro.desde_rect((0, 0, 330, 330), datos.ancho_ref, datos.alto_ref, datos.estirar))
@@ -158,6 +159,7 @@ def motor_vision_recibe_la_seleccion():
 
     d = cargar("ejemplo_temperatura.csv")
     cfg = eg.cargar_config()
+    cfg["activacion"] = "pinza"
     cfg.update({"autodetectar_al_empezar": False, "seguir_placa": False, "depurar_vision": False,
                 "esquinas_placa_px": None, "hoja": [155, 2, 319, 337]})
     voz = VozFalsa()
@@ -211,7 +213,7 @@ def motor_vision_recibe_la_seleccion():
 def pinza_normalizada_por_palma():
     d = cargar("ejemplo_temperatura.csv")
     for palma in (60.0, 90.0, 140.0):                      # mano cerca / normal / lejos de la cámara
-        ex = nueva(d)
+        ex = nueva(d, confirmar_pinza_ms=0)
         juntos = MuestraMano(0.0, (100, 50), (100 + 0.2 * palma, 50), palma, True)
         assert ex.actualizar(juntos).pinza, palma
         ex = nueva(d)
@@ -222,7 +224,7 @@ def pinza_normalizada_por_palma():
 @prueba
 def pinza_con_histeresis():
     d = cargar("ejemplo_temperatura.csv")
-    ex = nueva(d)
+    ex = nueva(d, confirmar_pinza_ms=0)
     entre = 0.32 * PALMA                                   # entre cerrar (0,28) y abrir (0,36)
     assert not ex.actualizar(MuestraMano(0.0, (100, 50), (100 + entre, 50), PALMA, True)).pinza
     assert ex.actualizar(MuestraMano(0.1, (100, 50), (100 + 0.2 * PALMA, 50), PALMA, True)).pinza
@@ -476,6 +478,139 @@ def formato_clasico_sigue_funcionando():
     b = next(e for e in d.elementos if e["tipo"] == "punto" and e["corto"].startswith("B"))
     s, _t = quieto(ex, b["x1"] + 1, b["y1"] + 1, 0.5)
     assert s.elemento_id == b["id"] and s.pinza
+
+
+# ------------------------------------------------------------
+# Activación: Espacio, dedo quieto y confirmación de la pinza (6.2)
+# ------------------------------------------------------------
+@prueba
+def roce_de_dedos_no_activa():
+    """1 o 2 imágenes con los dedos juntos (roce, error de la cámara): antes se leía algo."""
+    d = cargar("ejemplo_temperatura.csv")
+    p = por_id(d, "s1_p6")
+    for juntas in (1, 2):
+        voz = VozFalsa()
+        ex = nueva(d, voz)
+        for k in range(60):
+            ex.actualizar(muestra(k / FPS, p["x1"], p["y1"], pinza=20 <= k < 20 + juntas))
+        assert not voz.dichos, (juntas, voz.dichos)
+    voz = VozFalsa()
+    ex = nueva(d, voz)
+    for k in range(30):
+        ex.actualizar(muestra(k / FPS, p["x1"], p["y1"], pinza=k >= 10))
+    assert len(voz.dichos) == 1, voz.dichos
+
+
+@prueba
+def espacio_lee_con_cualquier_postura():
+    d = cargar("ejemplo_temperatura.csv")
+    p = por_id(d, "s1_p6")
+    for pinza in (True, False):                            # dedos juntos o separados: da igual
+        voz = VozFalsa()
+        ex = nueva(d, voz, activacion="tecla")
+        _s, t = quieto(ex, p["x1"], p["y1"], 3.0, pinza=pinza)
+        assert not voz.dichos, voz.dichos                  # sin pedirlo no habla
+        ex.pedir_lectura()
+        quieto(ex, p["x1"], p["y1"], 0.5, t, pinza=pinza)
+        assert [x[0] for x in voz.dichos] == [p["texto"]] and voz.dichos[0][1] is True, voz.dichos
+
+
+@prueba
+def espacio_repite_y_calla():
+    d = cargar("ejemplo_temperatura.csv")
+    p, voz = por_id(d, "s1_p6"), VozFalsa()
+    ex = nueva(d, voz, activacion="tecla")
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.5)
+    ex.pedir_lectura()
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.2, t)
+    voz.hablando.valor = True                              # aún hablando: Espacio calla
+    ex.pedir_lectura()
+    _s, t = quieto(ex, p["x1"], p["y1"], 0.2, t)
+    assert voz.detenciones == 1 and len(voz.dichos) == 1
+    voz.hablando.valor = False                             # ya callado: Espacio repite
+    ex.pedir_lectura()
+    quieto(ex, p["x1"], p["y1"], 0.2, t)
+    assert len(voz.dichos) == 2
+
+
+@prueba
+def espacio_con_la_mano_perdida():
+    """En el acrílico la cámara pierde la mano a ratos: vale el último sitio durante 1 s."""
+    d = cargar("ejemplo_temperatura.csv")
+    p = por_id(d, "s1_p6")
+    for perdida, esperado in ((0.6, p["texto"]), (2.0, "No veo tu mano sobre la gráfica.")):
+        voz = VozFalsa()
+        ex = nueva(d, voz, activacion="tecla")
+        _s, t = quieto(ex, p["x1"], p["y1"], 0.5)
+        n = int(perdida * FPS)
+        for k in range(n):
+            ex.actualizar(sin_mano(t + k / FPS))
+        ex.pedir_lectura()
+        ex.actualizar(sin_mano(t + n / FPS))
+        assert [x[0] for x in voz.dichos] == [esperado], (perdida, voz.dichos)
+
+
+@prueba
+def espacio_sin_elemento_lo_dice():
+    d = cargar("ejemplo_temperatura.csv")
+    for dentro, esperado in ((True, "Aquí no hay"), (False, "Fuera de la placa")):
+        voz = VozFalsa()
+        ex = nueva(d, voz, activacion="tecla")
+        x, y = (200.0, 20.0) if dentro else (-40.0, -40.0)
+        for k in range(8):
+            ex.actualizar(muestra(k / FPS, x, y, dentro=dentro))
+        ex.pedir_lectura()
+        ex.actualizar(muestra(9 / FPS, x, y, dentro=dentro))
+        assert len(voz.dichos) == 1 and voz.dichos[0][0].startswith(esperado), voz.dichos
+
+
+@prueba
+def dedo_quieto_lee_una_vez():
+    d = cargar("ejemplo_temperatura.csv")
+    import random
+    rnd, voz = random.Random(1), VozFalsa()
+    ex = nueva(d, voz, activacion="quieto")
+    p, q = por_id(d, "s1_p4"), por_id(d, "s1_p8")
+    def parado(e, t, seg):
+        for k in range(int(seg * FPS)):                    # con el temblor medido (1,1 a 2,6 mm)
+            ex.actualizar(muestra(t + k / FPS, e["x1"] + rnd.gauss(0, 1.3), e["y1"] + rnd.gauss(0, 1.3), pinza=False))
+        return t + int(seg * FPS) / FPS
+    t = parado(p, 0.0, 0.5)
+    assert not voz.dichos, voz.dichos                      # aún no
+    t = parado(p, t, 6.0)
+    assert [x[0] for x in voz.dichos] == [p["texto"]], voz.dichos
+    t = parado(q, t, 1.5)                                  # otro sitio: se lee el nuevo
+    assert [x[0] for x in voz.dichos] == [p["texto"], q["texto"]], voz.dichos
+    assert voz.detenciones == 0
+
+
+@prueba
+def dedo_en_movimiento_calla():
+    d = cargar("ejemplo_temperatura.csv")
+    voz = VozFalsa()
+    ex = nueva(d, voz, activacion="quieto")
+    a, b = por_id(d, "s1_p1"), por_id(d, "s1_p12")
+    dur = math.dist((a["x1"], a["y1"]), (b["x1"], b["y1"])) / 20.0        # 20 mm/s, recorriendo despacio
+    n = int(dur * FPS)
+    for k in range(n):
+        f = k / n
+        ex.actualizar(muestra(k / FPS, a["x1"] + f * (b["x1"] - a["x1"]), a["y1"] + f * (b["y1"] - a["y1"])))
+    assert not voz.dichos, voz.dichos
+
+
+@prueba
+def espacio_funciona_en_los_tres_modos():
+    d = cargar("ejemplo_temperatura.csv")
+    p = por_id(d, "s1_p6")
+    for modo in ia.ACTIVACIONES:
+        voz = VozFalsa()
+        ex = nueva(d, voz)
+        ex.cambiar_activacion(modo)
+        assert ex.activacion == modo
+        _s, t = quieto(ex, p["x1"], p["y1"], 0.3, pinza=False)
+        ex.pedir_lectura()
+        ex.actualizar(muestra(t, p["x1"], p["y1"], pinza=False))
+        assert [x[0] for x in voz.dichos] == [p["texto"]], (modo, voz.dichos)
 
 
 # ------------------------------------------------------------

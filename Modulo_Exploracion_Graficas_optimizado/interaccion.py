@@ -25,7 +25,12 @@ Cada frame pasa por estos pasos:
                      · cruces: se conserva la serie que se venía siguiendo;
                      · el elemento actual tiene un pequeño margen extra (histéresis).
     4. Estabilidad un cambio de elemento se acepta solo si se mantiene unos ms.
-    5. Narración   con la pinza cerrada, al cambiar de elemento se interrumpe lo que se
+    5. Activación  cuándo se lee (clave "activacion"; la tecla M cambia de modo):
+                     · "tecla"   Espacio lee lo que toca el índice; los demás dedos dan igual;
+                     · "quieto"  se lee solo al dejar el índice quieto un momento;
+                     · "pinza"   índice y medio juntos (el gesto de siempre).
+                   Espacio (pedir_lectura) funciona en los tres.
+    6. Narración   en modo pinza, con la pinza cerrada, al cambiar de elemento se interrumpe lo que se
                    estaba diciendo y se lee el nuevo; se avisa el cruce con otra serie y
                    cuando la yema sale de la placa. Al soltar la pinza se calla.
 
@@ -76,7 +81,15 @@ DEFECTO = {
     "suavizado": True,
     "suavizado_min_hz": 1.5,        # filtro 1 euro: menos = más suave en reposo
     "suavizado_beta": 0.05,         # más = menos retraso al moverse rápido
+    # --- activación ---
+    "activacion": "pinza",          # tecla | quieto | pinza (la aplicación empieza en "tecla")
+    "quieto_ms": 700,               # modo quieto: cuánto debe estar parado el índice para leer
+    "quieto_radio_mm": 5.0,         # y cuánto puede moverse mientras tanto (el temblor es de 1 a 3 mm)
+    "memoria_mano_ms": 1000,        # Espacio: si la cámara perdió la mano hace menos de esto, vale su
+                                    # último sitio
     # --- pinza ---
+    "confirmar_pinza_ms": 100,      # dedos juntos al menos esto para cerrar (a 15 fps, 3 imágenes):
+                                    # un roce o un error suelto de la cámara no activa nada
     "pinza_cerrar_palma": 0.28,     # dedos juntos si índice–medio <= 0,28 × palma
     "pinza_abrir_palma": 0.36,      # y separados solo si >= 0,36 × palma (histéresis)
     "pinza_cerrar_mm": 22.0,        # lo mismo en mm, si la palma no es fiable
@@ -94,6 +107,7 @@ DEFECTO = {
     "fuera_placa_ms": 400,
     "fuera_placa_cada_s": 5.0,
 }
+ACTIVACIONES = ("tecla", "quieto", "pinza")
 ADMITEN_NONE = {"ventaja_punto_mm"}      # en estas claves, null en el JSON tiene significado
 
 
@@ -360,8 +374,12 @@ class Interaccion:
         self.audio_activado = False      # nombre antiguo (Explorador), mismo valor que 'pinza'
         self.pinza_antes = False
         self.medida_pinza = None         # última proporción índice–medio / palma (o distancia)
-        self._t_abre = None
+        self._t_abre = self._t_cierra = None
         self._t_ultima_mano = None
+        self._ultimo_toque = None        # (t, elemento | None, dentro de la placa): para Espacio
+        self._pedido = False             # Espacio pulsado: se atiende en la siguiente imagen
+        self._leido = None               # id de la última lectura con Espacio o dedo quieto
+        self._ancla, self._t_ancla, self._ancla_leida = None, 0.0, False
         self.filtro = FiltroUnEuro(self.c("suavizado_min_hz"), self.c("suavizado_beta"))
         self.posicion = None             # yema del índice suavizada (unidades del lienzo)
         self.estable = None              # elemento elegido (dict) tras el filtro de estabilidad
@@ -444,14 +462,19 @@ class Interaccion:
             if self.pinza and (self._t_ultima_mano is None
                                or (t - self._t_ultima_mano) * 1000 >= self.c("gracia_mano_ms")):
                 self.pinza = False
-            self._t_abre = None
+            self._t_abre = self._t_cierra = None
             return
         self._t_ultima_mano = t
         medida, cerrar, abrir = self._medir_pinza(m)
         self.medida_pinza = medida
         if not self.pinza:
-            if medida <= cerrar:
-                self.pinza, self._t_abre = True, None
+            if medida > cerrar:
+                self._t_cierra = None
+            else:
+                if self._t_cierra is None:
+                    self._t_cierra = t
+                if (t - self._t_cierra) * 1000 >= float(self.c("confirmar_pinza_ms")):
+                    self.pinza, self._t_abre, self._t_cierra = True, None, None
         elif medida >= abrir:
             if self._t_abre is None:
                 self._t_abre = t
@@ -498,14 +521,80 @@ class Interaccion:
             e = self.estable
             if e is not None and es_dato(e) and e.get("serie"):
                 self._serie, self._t_serie = e["serie"], t
+            # Con el elemento aún sin confirmar (dedo recién llegado) vale el que toca ahora.
+            self._ultimo_toque = (t, self.estable if self.estable is not None else crudo,
+                                  bool(muestra.dentro_placa))
         elif not self.pinza:
             # Mano perdida más allá de la gracia: se olvida el elemento (la serie caduca sola).
             self.estable, self._pendiente, self.posicion = None, None, None
             self.filtro.reiniciar()
         self.audio_activado = self.pinza
-        self._narrar(muestra if hay else None, t)
+        if self.activacion == "pinza":
+            self._narrar(muestra if hay else None, t)
+        elif self.activacion == "quieto":
+            self._vigilar_quieto(hay, t)
+        if self._pedido:
+            self._pedido = False
+            self._atender_pedido(t)
         ident = self.estable["id"] if self.estable is not None else None
         return Seleccion(self.pinza, ident, candidatos)
+
+    # ---------- activación: Espacio y dedo quieto ----------
+    @property
+    def activacion(self):
+        modo = self.c("activacion")
+        return modo if modo in ACTIVACIONES else DEFECTO["activacion"]
+
+    def cambiar_activacion(self, modo):
+        """Cambia de modo sin perder la mano ni la calibración."""
+        self.cfg["activacion"] = modo if modo in ACTIVACIONES else DEFECTO["activacion"]
+        self.anterior, self.pinza_antes = None, False
+        self._leido, self._ancla, self._ancla_leida = None, None, False
+
+    def pedir_lectura(self):
+        """Espacio: leer lo que toca el índice. Se puede llamar desde otro hilo (la ventana);
+        lo atiende actualizar() en la siguiente imagen."""
+        self._pedido = True
+
+    def _leer(self, e):
+        self._decir(e["texto"], True)
+        self._leido = e["id"]
+        self.anterior = e["id"]                   # en modo pinza, que no lo repita enseguida
+        if self.c("anunciar_cruces"):
+            self._cruces_dichos.clear()
+            self._narrar_cruce(e)
+
+    def _atender_pedido(self, t):
+        toque = self._ultimo_toque
+        if toque is None or (t - toque[0]) * 1000 > float(self.c("memoria_mano_ms")):
+            self._decir("No veo tu mano sobre la gráfica.", True)
+            self._leido = None
+            return
+        _t, e, dentro = toque
+        if e is None:
+            self._decir("Aquí no hay ningún elemento de la gráfica." if dentro else "Fuera de la placa.", True)
+            self._leido = None
+        elif self._leido == e["id"] and self.voz.hablando.is_set():
+            self.voz.detener()                    # Espacio otra vez, mientras lo lee: callar
+            self._leido = None
+        else:
+            self._leer(e)
+
+    def _vigilar_quieto(self, hay, t):
+        """Lee una vez cuando el índice lleva 'quieto_ms' sin salir de 'quieto_radio_mm'. Para
+        volver a leer hay que mover el dedo: descansar la mano no repite nada."""
+        if not hay or self.posicion is None:
+            if self._ultimo_toque is None or (t - self._ultimo_toque[0]) * 1000 > float(self.c("memoria_mano_ms")):
+                self._ancla, self._ancla_leida = None, False
+            return
+        x, y = self.posicion
+        if self._ancla is None or distancia(x, y, *self._ancla) > self._mm("quieto_radio_mm"):
+            self._ancla, self._t_ancla, self._ancla_leida = (x, y), t, False
+            return
+        if (not self._ancla_leida and self.estable is not None
+                and (t - self._t_ancla) * 1000 >= float(self.c("quieto_ms"))):
+            self._ancla_leida = True
+            self._leer(self.estable)
 
     # ---------- narración ----------
     def _decir(self, texto, interrumpir):

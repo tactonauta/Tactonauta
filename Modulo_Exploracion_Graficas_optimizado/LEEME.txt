@@ -1,5 +1,16 @@
-EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 6.1 · 13 dic 2026 (gráficos de barras)
+EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 6.4 · 15 dic 2026 (QR en relieve, botones por etapa)
 ====================================================================================
+Cambios de la 6.4: lee códigos QR en relieve sin contraste (la placa de acrílico); si tarda,
+busca sola la mejor exposición; botones de Luz y Ayuda en la pestaña Cámara, y cada etapa
+muestra solo los suyos (el modo de lectura aparece al explorar, no al buscar el QR).
+
+Cambios de la 6.3: con muy poca luz, la luz automática (L) deja entrar más luz en la cámara,
+aunque baje a 15 fps; lo dice por voz y vuelve sola cuando hay luz.
+
+Cambios de la 6.2: se lee con la BARRA ESPACIADORA (o dejando el dedo quieto, o con la pinza;
+la tecla M cambia de modo); un roce de los dedos ya no activa la pinza; la autodetección
+rechaza la placa cuando se confunde con un reflejo (pasaba con la de acrílico).
+
 Cambios de la 6.1: las barras tienen las mismas medidas que en las láminas de Puntito
 (hasta 10 mm de ancho, 1 mm entre las series de una categoría); .gitignore para no subir
 los registros con datos del equipo; .gitattributes para que los .bat queden con fin de
@@ -11,14 +22,17 @@ Archivos (todos en la MISMA carpeta)
   instalar.py · aviso_sistema.py los usan los dos anteriores
   explorador_graficas_gui_qr.py  la aplicación
   vision.py                      cámara, placa, QR con zoom, mano
+  qr_relieve.py                  lector de códigos QR en relieve (se calibra con el propio código)
   interaccion.py                 selección con la pinza y narración
   qr_celular.py                  F5: escanear el QR con el celular
   medir_metricas.py              protocolo de métricas (geometria, camara, tareas, fps, reporte)
   generar_qr_placa.py            QR corto (solo el código) en SVG a tamaño real
   simular_vision.py              pruebas sin cámara (autodetección y QR simulados)
-  probar_interaccion.py          pruebas automáticas de la selección (deben dar 20 de 20)
-  probar_luz.py                  pruebas de la luz automática con cámara simulada (72 de 72)
-  probar_accesibilidad.py        pruebas de flechas, Enter, JAWS y arranque (41 de 41)
+  probar_interaccion.py          pruebas automáticas de la selección (deben dar 28 de 28)
+  probar_luz.py                  pruebas de la luz automática con cámara simulada (84 de 84)
+  probar_qr.py                   pruebas del QR con el código real del acrílico (42 de 42)
+  datos_prueba/                  las dos capturas de ese código
+  probar_accesibilidad.py        pruebas de flechas, Enter, JAWS y arranque (50 de 50)
   probar_barras.py               pruebas de los gráficos de barras (30 de 30)
   datos_graficas/ejemplo_barras.csv  ejemplo con el formato del Gráfico I.15 (reconstruido)
   PROBAR_VOZ.bat / probar_voz.py si no se oye nada: dice 4 frases por 4 caminos y deja diagnostico_voz.txt
@@ -54,7 +68,32 @@ Con JAWS
   "jaws_palabras_minuto": 260 (súbelo si tu JAWS habla rápido: el programa lo usa para
   saber cuándo terminó una frase y no pisarla).
 
-Gráficos de barras (nuevo)
+Código QR en relieve (nuevo)
+  Los lectores normales buscan oscuro sobre claro en gris. En el acrílico el código y la placa
+  tienen casi el mismo gris, así que más o menos luz no bastaba. El lector nuevo usa las tres
+  esquinas del código, que siempre son iguales, para calcular en cada imagen la mezcla de
+  colores que separa relieve de hueco. Se alterna con los lectores de antes.
+  Si en 4 s no se lee, prueba otras exposiciones (4 a 8 de las 9) y se queda con la mejor; lo
+  dice por voz. En registro_explorador.txt queda "QR: exposiciones probadas (calidad)".
+  En config_exploracion.json: "qr_relieve": true; "qr_busca_exposicion": true.
+
+Modos de lectura
+  Espacio lee lo que toca el índice, en cualquier modo. Otra vez mientras habla: calla.
+  Otra vez cuando ya calló: repite. No activa los botones de la cámara (eso lo hace Enter).
+  M cambia el modo, y queda guardado:
+    tecla   solo lee cuando pulsas Espacio (así empieza)
+    quieto  lee al dejar el índice quieto 0,7 s; para repetir, mueve el dedo y vuelve
+    pinza   índice y medio juntos, como antes
+  En config_exploracion.json: "activacion": "tecla" | "quieto" | "pinza"; "quieto_ms": 700;
+  "quieto_radio_mm": 5.0; "confirmar_pinza_ms": 100; "memoria_mano_ms": 1000.
+
+Placa de acrílico
+  Deja fondo oscuro alrededor, también por encima de la placa: algo claro que llegue al borde
+  de la imagen se confunde con ella. Si A no la encuentra, usa C (cuatro clics, con ayuda).
+  Para medir sin el error de la calibración:
+    py medir_metricas.py camara ... --pruebas registro,objetivos,falsos --registro-real
+
+Gráficos de barras
   Se reconocen solos si la descripción dice "gráfico de barras" (o con filas "barra").
   Cada punta del CSV se convierte en una barra desde el valor 0 hasta la punta: con la pinza
   en cualquier parte de la barra se dice "serie. categoría: valor", con el valor exacto
@@ -84,13 +123,17 @@ Usar
     F4 lista de botones · F1 instrucciones · F9 voz sí/no
     En la pestaña Cámara: L luz automática sí/no (queda guardado)
 
-Luz automática (nuevo, activada por defecto)
+Luz automática (activada por defecto)
   En todo momento el programa mide la luz sobre la placa y:
     · mueve la exposición de la cámara (entre "exposicion_min" -12 y "exposicion_max" -5):
       la baja en un aula muy iluminada para que la placa no salga quemada y la sube en una
       sala oscura, sin pasar del tope que mantiene los 30 fps (si la cámara pierde fps al
       subirla, aprende su tope y vuelve atrás);
     · corrige brillo y contraste de la imagen (la usan la mano, la placa, el QR y el video).
+  Luz extra: si la placa sigue muy oscura, sube hasta "exposicion_max_extra" (-4, de 2 a 4
+  veces más luz). Conviene mover el dedo más despacio. Se apaga con "luz_extra": false.
+  Aclarar la imagen después no sustituye a la luz: una lámpara de luz difusa, a un lado y no
+  encima (para que no haga reflejo en el acrílico), ayuda más que cualquier ajuste.
   "exposicion" (p. ej. -6) es ahora solo el punto de partida, y la que se usa con L apagada.
   Si ni así alcanza (sol directo, reflejo fuerte o casi a oscuras) lo dice con la voz.
   En la consola, cada 10 s: "luz: exposición -9 · media 131 · quemado 0.0% · contraste x1.68".
@@ -105,9 +148,9 @@ Si con F5 la página no carga en el celular
      enlace (54D7E01D5C).
 
 Comprobar
-  py probar_interaccion.py          → 20 de 20 pruebas correctas
-  py probar_luz.py                  → 72 de 72 pruebas correctas (exposición y brillo con luz de casa, aula y sol)
-  py probar_accesibilidad.py        → 41 de 41 pruebas correctas (flechas, Enter, JAWS simulado, arranque)
+  py probar_interaccion.py          → 28 de 28 pruebas correctas
+  py probar_luz.py                  → 84 de 84 pruebas correctas (exposición y brillo con luz de casa, aula y sol)
+  py probar_accesibilidad.py        → 50 de 50 pruebas correctas (flechas, Enter, JAWS simulado, arranque)
   py probar_barras.py               → 30 de 30 pruebas correctas (gráficos de barras)
   py simular_vision.py              → autodetección y QR simulados
   py medir_metricas.py fps          → fps reales de la cámara y qué configurar

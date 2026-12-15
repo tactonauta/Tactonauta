@@ -86,7 +86,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 if AQUI not in sys.path:
     sys.path.insert(0, AQUI)
 CARPETA_METRICAS = os.path.join(AQUI, "metricas")
-VERSION = "1.4 · 2026-12-13"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
+VERSION = "1.5 · 2026-12-15"      # 1.1: pruebas de la Persona A con vision.Registro (4 esquinas)
                                   # 1.2: pruebas de la Persona B con interaccion.Interaccion (mm)
                                   # 1.3: luz automática (vision.AutoLuz) como la aplicación; --modo-luz fija
                                   # 1.4: gráficos de barras; arreglado el choque de --luz (1.3 no arrancaba)
@@ -758,7 +758,8 @@ def analizar_qr(lector, frame, presupuesto_ms=None, zoom=None, orientacion="ning
     if texto:
         res["polaridad"] = "invertida (claro sobre oscuro)" if lector.invertido else "normal (oscuro sobre claro)"
         res["orientacion_qr"] = lector.orientacion
-        res["variante"] = "/".join(str(v) for v in lector.variante[1:]) if lector.variante else None
+        res["variante"] = "/".join(str(v) for v in lector.variante[1:]) if lector.variante else \
+            ("relieve/propio" if zoom is not None and zoom._por_relieve else None)
     if poli is not None:
         p = np.asarray(poli, dtype=np.float32).reshape(-1, 2)
         h, w = frame.shape[:2]
@@ -2371,6 +2372,8 @@ PRUEBAS = ("hoja", "qr", "registro", "mano", "objetivos", "falsos")
 
 def preparar_camara(args):
     cfg = eg.cargar_config()
+    cfg["activacion"] = "pinza"                    # 'objetivos', 'falsos' y 'tareas' miden la pinza, sea cual
+                                                   # sea el modo de lectura elegido en la aplicación
     if getattr(args, "modo_luz", None):            # --modo-luz auto | fija: solo para esta medición
         cfg["autoajuste_luz"] = args.modo_luz == "auto"
     datos = cargar_datos(args.datos)
@@ -2405,18 +2408,26 @@ def confirmar_camara(ctx):
 
 
 def hoja_automatica(ctx, intentos=40):
+    """Como la tecla A: la primera detección de confianza alta o, si no hay, la mejor que no sea dudosa."""
+    mejor = None
     for _ in range(intentos):
         _c, f = ctx.sesion.leer()
         if f is None:
             continue
         det = eg.detectar_placa(f, ctx.datos)
-        if det is not None:
-            ctx.usar_deteccion(det, f"autodetectada al empezar (como la tecla A): {det.metodo}, "
-                                    f"confianza {det.confianza}")
-            print("Placa autodetectada:", np.round(det.esquinas, 1).tolist(), f"({det.metodo}, {det.confianza})")
-            return True
-    ctx.decir("No pude autodetectar la placa; uso la calibración guardada.")
-    return False
+        if det is None or det.dudosa(ctx.datos):
+            continue
+        if mejor is None or det.confianza == "alta" or det.puntuacion > mejor.puntuacion:
+            mejor = det
+        if det.confianza == "alta":
+            break
+    if mejor is None:
+        ctx.decir("No pude autodetectar la placa; uso la calibración guardada.")
+        return False
+    ctx.usar_deteccion(mejor, f"autodetectada al empezar (como la tecla A): {mejor.metodo}, "
+                              f"confianza {mejor.confianza}")
+    print("Placa autodetectada:", np.round(mejor.esquinas, 1).tolist(), f"({mejor.metodo}, {mejor.confianza})")
+    return True
 
 
 def modo_camara(args):
@@ -2441,6 +2452,10 @@ def modo_camara(args):
                     resumen[p] = prueba_qr(ctx, conds, args.segundos_qr)
                 elif p == "registro":
                     resumen[p] = prueba_registro(ctx)
+                    reales = eg.esquinas_validas((resumen[p] or {}).get("esquinas_placa_reales_px"))
+                    if getattr(args, "registro_real", False) and reales is not None:
+                        ctx.esquinas, ctx.origen_registro = reales, "clics"
+                        ctx.calibracion = "los clics de la prueba registro (--registro-real)"
                 elif p == "mano":
                     resumen[p] = prueba_mano(ctx, args.segundos)
                 elif p == "objetivos":
@@ -2622,6 +2637,9 @@ def construir_argumentos():
     c.add_argument("--segundos-qr", type=float, default=15.0, help="tiempo máximo por condición de QR (15)")
     c.add_argument("--qr-condiciones", default="en la bandeja,en la mano a unos 20 cm",
                    help="condiciones del QR separadas por comas")
+    c.add_argument("--registro-real", action="store_true",
+                   help="tras la prueba registro, usar la posición de tus clics en objetivos y falsos: mide el "
+                        "gesto sin el error de la calibración")
     c.add_argument("--hoja-auto", action="store_true", help="autodetectar la placa al empezar (como la tecla A)")
     c.add_argument("--orientacion", choices=sorted(eg.ORIENTACIONES) if eg else None,
                    help="forzar la orientación de la imagen")

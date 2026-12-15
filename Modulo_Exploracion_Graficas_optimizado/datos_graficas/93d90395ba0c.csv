@@ -1,0 +1,54 @@
+tipo,id,serie,x1_mm,y1_mm,x2_mm,y2_mm,valor_x,valor_y,tendencia,texto
+placa,placa,,0,0,220.0,220.0,,,,"esquina superior izquierda, y hacia abajo (la esquina recortada es la superior derecha); esquina recortada de 10.0 mm; gráfico arriba y leyenda abajo"
+descripcion,descripcion,,,,,,,,,"Gráfica 5: Población vs disponibilidad de agua (doble eje). Gráfica de líneas con 2 curvas. Eje horizontal: Año, con marcas de 2010 a 2026. Eje vertical: Población (miles hab.), con marcas de 120 a 180. La curva «Población» (Leyenda 1 en la lámina, textura en celdas) empieza en 120 cuando Año vale 2010 y termina en 184 cuando Año vale 2026; en general aumenta. Su valor máximo es 184 cuando Año vale 2026, y el mínimo es 120 cuando Año vale 2010. La curva «Agua disponible (L/día)» (Leyenda 2 en la lámina, textura rayada) empieza en 185 cuando Año vale 2010 y termina en 123 cuando Año vale 2026; en general disminuye. Su valor máximo es 185 cuando Año vale 2010, y el mínimo es 120 cuando Año vale 2025. En la lámina, algunos textos van con una letra. Números del eje X: A es 2010, B es 2012, C es 2014, D es 2016, E es 2018, F es 2020, G es 2022, H es 2024, I es 2026. En la lámina, el eje horizontal lleva la letra X y el vertical la letra Y; la leyenda de abajo dice qué es cada uno. En la esquina superior izquierda hay un código QR en relieve: no es parte del gráfico. Identifica esta lámina: al escanearlo con el modo exploración de Puntito se escuchan sus datos (documento y página de donde sale, contexto y valores)."
+serie,serie_1,Población,,,,,,,,Textura en celdas
+serie,serie_2,Agua disponible (L/día),,,,,,,,Textura rayada
+punto,s1_p1,Población,48.0,147.5,,,2009.8669,120.0635,,Población. Año 2010: Población (miles hab.) 120.
+punto,s1_p2,Población,119.6,127.3,,,2018.0661,136.1026,,Población. Año 2018: Población (miles hab.) 136.
+punto,s1_p3,Población,189.7,66.7,,,2026.1024,184.0724,,Población. Año 2026: Población (miles hab.) 184.
+punto,s2_p1,Agua disponible (L/día),48.0,65.9,,,2009.8669,184.765,,Agua disponible (L/día). Año 2010: Población (miles hab.) 185.
+punto,s2_p2,Agua disponible (L/día),57.5,79.4,,,2010.9541,174.0185,,Agua disponible (L/día). Año 2011: Población (miles hab.) 174.
+punto,s2_p3,Agua disponible (L/día),102.1,101.0,,,2016.0641,156.9455,,Agua disponible (L/día). Año 2016: Población (miles hab.) 157.
+punto,s2_p4,Agua disponible (L/día),110.2,111.9,,,2016.9882,148.2874,,Agua disponible (L/día). Año 2017: Población (miles hab.) 148.
+punto,s2_p5,Agua disponible (L/día),119.7,106.0,,,2018.0755,152.9626,,Agua disponible (L/día). Año 2018: Población (miles hab.) 153.
+punto,s2_p6,Agua disponible (L/día),136.3,121.4,,,2019.9781,140.7878,,Agua disponible (L/día). Año 2020: Población (miles hab.) 141.
+punto,s2_p7,Agua disponible (L/día),154.8,126.4,,,2022.0982,136.8479,,Agua disponible (L/día). Año 2022: Población (miles hab.) 137.
+punto,s2_p8,Agua disponible (L/día),179.9,147.5,,,2024.9794,120.1212,,Agua disponible (L/día). Año 2025: Población (miles hab.) 120.
+punto,s2_p9,Agua disponible (L/día),189.9,143.3,,,2026.121,123.4111,,Agua disponible (L/día). Año 2026: Población (miles hab.) 123.
+curva,s1_p1-p2,Población,48.0,147.5,119.6,127.3,,,aumento,"Población. Entre Año 2010 y 2018, sube de 120 a 136."
+curva,s1_p2-p3,Población,119.6,127.3,189.7,66.7,,,aumento,"Población. Entre Año 2018 y 2026, sube de 136 a 184."
+curva,s2_p1-p2,Agua disponible (L/día),48.0,65.9,57.5,79.4,,,disminución,"Agua disponible (L/día). Entre Año 2010 y 2011, baja de 185 a 174."
+curva,s2_p2-p3,Agua disponible (L/día),57.5,79.4,102.1,101.0,,,disminución,"Agua disponible (L/día). Entre Año 2011 y 2016, baja de 174 a 157."
+curva,s2_p3-p4,Agua disponible (L/día),102.1,101.0,110.2,111.9,,,disminución,"Agua disponible (L/día). Entre Año 2016 y 2017, baja de 157 a 148."
+curva,s2_p4-p5,Agua disponible (L/día),110.2,111.9,119.7,106.0,,,aumento,"Agua disponible (L/día). Entre Año 2017 y 2018, sube de 148 a 153."
+curva,s2_p5-p6,Agua disponible (L/día),119.7,106.0,136.3,121.4,,,disminución,"Agua disponible (L/día). Entre Año 2018 y 2020, baja de 153 a 141."
+curva,s2_p6-p7,Agua disponible (L/día),136.3,121.4,154.8,126.4,,,disminución,"Agua disponible (L/día). Entre Año 2020 y 2022, baja de 141 a 137."
+curva,s2_p7-p8,Agua disponible (L/día),154.8,126.4,179.9,147.5,,,disminución,"Agua disponible (L/día). Entre Año 2022 y 2025, baja de 137 a 120."
+curva,s2_p8-p9,Agua disponible (L/día),179.9,147.5,189.9,143.3,,,aumento,"Agua disponible (L/día). Entre Año 2025 y 2026, sube de 120 a 123."
+leyenda,leyenda_1,Población,10.0,196.8,95.9,196.8,,,,"Leyenda 1, textura en celdas: Población."
+leyenda,leyenda_2,Agua disponible (L/día),106.9,196.8,192.8,196.8,,,,"Leyenda 2, textura rayada: Agua disponible (L/día)."
+leyenda,leyenda_eje_x,,10.0,176.8,57.3,176.8,,,,"Leyenda: X es el eje horizontal, Año."
+leyenda,leyenda_eje_y,,10.0,186.8,156.5,186.8,,,,"Leyenda: Y es el eje vertical, Población (miles hab.)."
+texto,texto_1,,44.1,161.1,54.2,161.1,,,,"Letra A, eje horizontal (año): 2010."
+texto,texto_2,,61.6,161.1,71.7,161.1,,,,"Letra B, eje horizontal (año): 2012."
+texto,texto_3,,79.0,161.1,89.1,161.1,,,,"Letra C, eje horizontal (año): 2014."
+texto,texto_4,,96.5,161.1,106.6,161.1,,,,"Letra D, eje horizontal (año): 2016."
+texto,texto_5,,114.0,161.1,124.1,161.1,,,,"Letra E, eje horizontal (año): 2018."
+texto,texto_6,,131.4,161.1,141.5,161.1,,,,"Letra F, eje horizontal (año): 2020."
+texto,texto_7,,148.9,161.1,159.0,161.1,,,,"Letra G, eje horizontal (año): 2022."
+texto,texto_8,,166.3,161.1,176.4,161.1,,,,"Letra H, eje horizontal (año): 2024."
+texto,texto_9,,183.8,161.1,193.9,161.1,,,,"Letra I, eje horizontal (año): 2026."
+texto,texto_10,,10.0,147.6,32.5,147.6,,,,Eje vertical (Población (miles hab.)): 120.
+texto,texto_11,,10.0,135.0,32.5,135.0,,,,Eje vertical (Población (miles hab.)): 130.
+texto,texto_12,,10.0,122.4,32.5,122.4,,,,Eje vertical (Población (miles hab.)): 140.
+texto,texto_13,,10.0,109.7,32.5,109.7,,,,Eje vertical (Población (miles hab.)): 150.
+texto,texto_14,,10.0,97.1,32.5,97.1,,,,Eje vertical (Población (miles hab.)): 160.
+texto,texto_15,,10.0,84.5,32.5,84.5,,,,Eje vertical (Población (miles hab.)): 170.
+texto,texto_16,,10.0,71.9,32.5,71.9,,,,Eje vertical (Población (miles hab.)): 180.
+texto,texto_17,,99.9,13.2,159.6,13.2,,,,Título: Figura 5.
+texto,texto_18,,199.9,151.6,210.0,151.6,,,,"Letra X: eje horizontal, Año."
+texto,texto_19,,37.0,52.7,47.1,52.7,,,,"Letra Y: eje vertical, Población (miles hab.)."
+texto,texto_20,,119.3,206.8,210.0,206.8,,,,"Página y figura del documento: Pág. 5, Fig. 5."
+texto,qr,,10.0,10.0,40.0,40.0,,,,"En la esquina superior izquierda hay un código QR en relieve: no es parte del gráfico. Identifica esta lámina: al escanearlo con el modo exploración de Puntito se escuchan sus datos (documento y página de donde sale, contexto y valores)."
+eje,eje_x,,42.0,151.6,195.9,151.6,,,,"Eje horizontal: Año, con marcas de 2010 a 2026."
+eje,eje_y,,42.0,151.6,42.0,62.7,,,,"Eje vertical: Población (miles hab.), con marcas de 120 a 180."

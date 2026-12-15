@@ -8,19 +8,21 @@
   "voltear": "auto",
   "voz": "",
   "hoja": [
-    133,
-    26,
-    358,
-    342
+    100,
+    34,
+    408,
+    409
   ],
   "velocidad_voz": 200,
   "voz_interfaz": true,
+  "lector_pantalla": "auto",
+  "jaws_palabras_minuto": 260,
   "distancia_pinza": 35,
   "radio_punto": 20,
   "radio_linea": 15,
   "radio_eje": 20,
   "radio_texto": 12,
-  "vista_fraccion": 1.0,
+  "vista_fraccion": 0.5,
   "resolucion": [
     640,
     480
@@ -32,24 +34,24 @@
   "depurar_voz": true,
   "esquinas_placa_px": [
     [
-      143.18,
-      32.96
+      124.02,
+      34.21
     ],
     [
-      472.27,
-      26.78
+      507.61,
+      59.03
     ],
     [
-      490.82,
-      366.18
+      488.69,
+      442.5
     ],
     [
-      133.91,
-      367.73
+      100.07,
+      421.98
     ]
   ],
-  "registro_origen": "clics",
-  "registro_error_mm": null,
+  "registro_origen": "autodeteccion",
+  "registro_error_mm": 0.95,
   "registro_camara": "WN CAM-K211L",
   "registro_resolucion": [
     640,
@@ -64,13 +66,26 @@
   "mano_margen_recorte": 0.4,
   "mano_lado_max_px": 0,
   "fps_camara": 30,
-  "exposicion": -6,
+  "exposicion": null,
+  "autoajuste_luz": true,
+  "luz_controla_camara": true,
+  "exposicion_min": -12,
+  "exposicion_max": -5,
+  "qr_relieve": true,
+  "qr_busca_exposicion": true,
+  "luz_extra": true,
+  "exposicion_max_extra": -4,
+  "luz_objetivo": 120,
+  "luz_correccion": 1.0,
+  "luz_ganancia_max": 2.2,
+  "avisar_luz": true,
+  "tipo_grafica": "auto",
+  "barras_disposicion": "auto",
+  "ancho_barra_mm": null,
+  "barras_tendencias": false,
   "textos_cortos": true,
   "qr_url_base": "https://tactonauta.onrender.com/q/",
-  "resolucion_qr": [
-    1920,
-    1080
-  ],
+  "resolucion_qr": "auto",
   "resoluciones_qr_candidatas": [
     [
       1280,
@@ -87,22 +102,14 @@
     [
       2592,
       1944
-    ],
-    [
-      1920,
-      1080
-    ],
-    [
-      1280,
-      720
     ]
   ],
   "modos_qr": {
     "WN CAM-K211L": {
       "v": 4,
       "res": [
-        2048,
-        1536
+        2592,
+        1944
       ]
     }
   },
@@ -137,6 +144,7 @@
   "radio_linea_mm": 8.0,
   "radio_eje_mm": 7.0,
   "radio_texto_mm": 7.0,
+  "radio_barra_mm": 3.0,
   "margen_resto_mm": 3.0,
   "ventaja_punto_mm": 3.0,
   "histeresis_mm": 2.0,
@@ -148,6 +156,11 @@
   "suavizado": true,
   "suavizado_min_hz": 1.5,
   "suavizado_beta": 0.05,
+  "activacion": "quieto",
+  "quieto_ms": 700,
+  "quieto_radio_mm": 5.0,
+  "memoria_mano_ms": 1000,
+  "confirmar_pinza_ms": 100,
   "pinza_cerrar_palma": 0.28,
   "pinza_abrir_palma": 0.36,
   "pinza_cerrar_mm": 22.0,
