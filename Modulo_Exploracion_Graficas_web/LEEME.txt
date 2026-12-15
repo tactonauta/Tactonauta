@@ -1,0 +1,228 @@
+EXPLORADOR DE GRÁFICAS CON TEXTURA - versión 7.0 · 15 dic 2026 (interfaz web accesible)
+=========================================================================================
+Hay dos versiones en el repositorio; se puede descargar la que se prefiera:
+  Modulo_Exploracion_Graficas_web/          ESTA: versión 7.0, la interfaz es una página en el
+                                            navegador (VoiceOver, JAWS, NVDA, Narrador; Windows y Mac).
+  Modulo_Exploracion_Graficas_optimizado/   la anterior: versión 6.1, ventana de tkinter (Windows + JAWS).
+Las dos crean el mismo acceso directo «Explorador de gráficas» (Control+Alt+G): el último
+INSTALAR.bat que se ejecute es el que queda. No las abras a la vez: usarían la misma cámara.
+Puedes copiar tu config_exploracion.json de una carpeta a la otra (sirve en las dos).
+
+Cambios de la 7.0: la interfaz es una página web accesible con el estilo de Puntito (ver
+"Interfaz nueva" más abajo) y se usa con UNA SOLA TECLA, cualquiera (ver "Usar con una
+tecla"). Ya no hace falta la pinza: basta con DEJAR EL DEDO QUIETO sobre la lámina, y se
+puede PREGUNTAR EN VOZ ALTA "¿qué es esto?" (ver "Dedo quieto y órdenes de voz").
+La cámara y la mano son las de la 6.1; la lectura del QR y la luz, las de la 6.4 (ver "QR en
+relieve y luz, de la 6.4").
+
+QR en relieve y luz, de la 6.4 (tomado de Modulo_Exploracion_Graficas_optimizado)
+  · Lector de códigos QR en relieve sin contraste (qr_relieve.py): usa las tres esquinas del
+    código, que siempre son iguales, para calcular en cada imagen la mezcla de colores que
+    separa relieve de hueco. Se alterna con los lectores de antes. También en la opción del celular.
+  · Si en 4 s no se lee, prueba otras exposiciones de la cámara y se queda con la mejor (lo dice
+    por voz). Solo en Windows: en Mac y Linux la cámara no deja cambiar la exposición en pasos.
+  · Con muy poca luz deja entrar más luz en la cámara aunque baje a 15 fps, y lo dice.
+  · La autodetección no usa la placa cuando se confunde con un reflejo que llega al borde.
+  En config_exploracion.json: "qr_relieve": true; "qr_busca_exposicion": true; "luz_extra": true;
+  "exposicion_max_extra": -4. Los modos de lectura de la 6.4 (Espacio, M) no se tomaron: aquí
+  se lee con el dedo quieto y se pregunta con la voz.
+
+Dedo quieto y órdenes de voz (sin pinza)
+  La pinza (juntar índice y medio) confundía a muchas personas ciegas: es una postura que hay
+  que aprender y mantener. Ahora se explora como con la mano sobre cualquier lámina:
+    · Se recorre la lámina con el dedo índice, con libertad: mientras se mueve, el programa CALLA.
+    · Al dejar el dedo QUIETO medio segundo sobre un punto, una línea, un eje, un texto o la
+      leyenda, se dice qué es. No se repite mientras el dedo siga ahí; para oírlo otra vez,
+      se levanta la mano y se vuelve a apoyar, o se pregunta "¿qué es esto?".
+    · Al detenerse en un cruce de curvas se avisa con qué serie se cruza; al detenerse fuera
+      de la placa, "Fuera de la placa". Al retirar la mano, se calla.
+    Es el gesto de "permanencia" (dwell) de CamIO (Coughlan y otros, Smith-Kettlewell) y de
+    Tactile Graphics Helper (Fusco y Morash, ASSETS 2015).
+  Órdenes de voz (micrófono, SIN INTERNET: el audio no sale de la computadora):
+    "¿Qué es esto?" o "¿Qué hay aquí?"  → lee al momento lo que está bajo el dedo
+    "Repite"       → repite la descripción de la gráfica (en el inicio: las instrucciones)
+    "Otra lámina"  → cambiar de lámina (busca otro código QR)
+    "Silencio"     → calla
+    "Ayuda"        → dice qué se puede pedir
+    "Empieza"      → en el inicio, como pulsar una tecla
+    Usa Vosk con su modelo pequeño de español: la primera vez se descargan unos 40 MB a la
+    carpeta "modelos" (hace falta internet solo esa vez). En Mac, la primera vez el sistema
+    pide permiso para usar el micrófono: hay que aceptarlo (Ajustes del Sistema > Privacidad
+    y seguridad > Micrófono, para Terminal o Python).
+    Con AURICULARES funciona mejor: con altavoces, el micrófono también oye al programa. Para
+    eso solo reconoce estas órdenes, exige que cada palabra se oiga con claridad, y no hace
+    caso de una orden mientras el propio programa la está diciendo (por ejemplo, la ayuda).
+    Medido con 5 voces sintéticas de macOS: 30 de 30 órdenes reconocidas y ninguna orden falsa
+    en 20 frases de la narración y de conversación (probar_ordenes_voz.py). Falta medirlo con
+    personas y con el ruido de un aula.
+  En Ajustes se elige "Dedo quieto" o "Pinza" (la de antes) y se apagan o encienden las
+  órdenes de voz. En config_exploracion.json:
+    "modo_gesto": "permanencia" (dedo quieto) | "pinza"
+    "permanencia_ms": 500       cuánto tiempo quieto antes de leer
+    "quieto_radio_mm": 5.0      cuánto puede temblar el dedo y seguir "quieto"
+    "ordenes_voz": true         escuchar el micrófono
+    "ordenes_voz_confianza": 0.85   más alto = menos órdenes falsas, pero hay que hablar más claro
+    "microfono": ""             parte del nombre de otro micrófono; vacío = el predeterminado
+
+Usar con una tecla (cualquiera: no hay que buscar Enter, las flechas ni ninguna otra)
+  1. Al abrir se oye: "Pon la lámina frente a la cámara y pulsa cualquier tecla para empezar".
+  2. Una tecla → la cámara busca el código QR de la lámina, guiando con la voz.
+     Tocar otra tecla mientras busca → repite la indicación.
+  3. Al leer el código, la gráfica se descarga y la exploración EMPIEZA SOLA: se dice qué
+     gráfica es y su descripción. Ya no hay botón "Empezar" ni hace falta Enter.
+  4. Explorando: dejar el dedo índice quieto sobre la lámina → se escucha lo que hay debajo
+     (o preguntar en voz alta "¿qué es esto?").
+       · tocar cualquier tecla            → repetir la descripción de la gráfica
+       · mantener una tecla (1,5 s)       → cambiar de lámina (vuelve a buscar un QR)
+  No cuentan (para no quitarle sus teclas al sistema ni al lector de pantalla): Mayús, Control,
+  Alt, Comando, Insert, Bloq Mayús, volumen, brillo y cualquier combinación con Control, Alt o
+  Comando (Alt+Tab, Comando+Q y las órdenes de VoiceOver, JAWS y NVDA siguen funcionando).
+  La zona grande de la pantalla es una "aplicación" para el lector (role="application"):
+  así JAWS y NVDA le pasan todas las teclas sin cambiar de modo. Un clic o un toque en ella
+  es como una tecla. "tecla_larga_s" en config_exploracion.json cambia el 1,5 s.
+  Lo demás (enlace, celular, voz, calibrar, orientación, luz, volver, cerrar) está en
+  "Más opciones", para la persona que acompaña, con el mouse. Con el lector de pantalla se
+  llega con sus órdenes de navegación (VoiceOver: Control+Opción+flechas; JAWS: Insert+Z;
+  NVDA: Insert+Espacio).
+
+Cambios de la 6.1: las barras tienen las mismas medidas que en las láminas de Puntito
+(hasta 10 mm de ancho, 1 mm entre las series de una categoría); .gitignore para no subir
+los registros con datos del equipo; .gitattributes para que los .bat queden con fin de
+línea de Windows al bajarlos de GitHub.
+
+Interfaz nueva: una página en el navegador, para VoiceOver, JAWS, NVDA y Narrador
+  El programa ya no abre una ventana de tkinter (los lectores de pantalla no veían sus
+  botones). Ahora abre una página en el navegador de la computadora (Chrome, Edge, Safari o
+  Firefox), con el mismo estilo que Puntito. La sirve el propio programa, solo en esta
+  computadora (http://127.0.0.1:47914). La cámara, la mano y el QR son los mismos.
+    · Se usa con cualquier tecla (ver "Usar con una tecla"). Las opciones de quien acompaña
+      son controles de verdad: el lector de pantalla los lee y los recorre.
+    · Lo que dice el programa (avisos, guía del QR, narración de la gráfica) lo dice el
+      lector de pantalla, con su voz y su velocidad. Funciona también en Mac con VoiceOver.
+    · Sin lector de pantalla habla la voz propia del programa.
+  En Ajustes, "¿Cómo quieres escuchar el programa?":
+    Automático (por defecto): JAWS abierto → habla JAWS por su API (como antes); otro lector
+      (VoiceOver, NVDA, Narrador) → por la página; ninguno → la voz propia.
+    Siempre mi lector de pantalla: todo por la página (también con JAWS).
+    La voz propia del programa.
+  Queda en config_exploracion.json, "lector_pantalla": "auto" | "pagina" | "jaws" | "propia".
+  Al cerrar la pestaña, la cámara se apaga a los 20 s y el programa se cierra a los 15 min.
+  Si se abre otra vez el acceso directo con el programa abierto, se abre su página.
+  La ventana antigua sigue disponible: py explorador_graficas_gui_qr.py --ventana
+  (o "interfaz": "ventana" en config_exploracion.json).
+
+Archivos (todos en la MISMA carpeta)
+  INSTALAR.bat                   instala todo y crea el acceso directo (Enter sobre él, una vez)
+  ABRIR_EXPLORADOR.pyw           abre el programa sin consola (lo usa el acceso directo)
+  instalar.py · aviso_sistema.py los usan los dos anteriores
+  explorador_graficas_gui_qr.py  la aplicación (datos, voz; la ventana antigua con --ventana)
+  interfaz_web.py                la interfaz: servidor local de la página y lo que hace cada botón
+  web/                           la página: index.html, estilo.css, app.js
+  vision.py                      cámara, placa, QR con zoom, mano
+  qr_relieve.py                  lector de códigos QR en relieve (de la 6.4)
+  interaccion.py                 selección con el dedo quieto (o la pinza) y narración
+  ordenes_voz.py                 órdenes de voz sin internet ("¿qué es esto?", "repite"...)
+  qr_celular.py                  opción 3: escanear el QR con el celular
+  medir_metricas.py              protocolo de métricas (geometria, camara, tareas, fps, reporte)
+  generar_qr_placa.py            QR corto (solo el código) en SVG a tamaño real
+  simular_vision.py              pruebas sin cámara (autodetección y QR simulados)
+  probar_interaccion.py          pruebas automáticas de la selección (deben dar 29 de 29)
+  probar_ordenes_voz.py          pruebas de las órdenes de voz (7 de 7; en Mac, también con audio)
+  probar_luz.py                  pruebas de la luz automática con cámara simulada (84 de 84)
+  probar_qr.py                   pruebas del QR con el código real del acrílico (42 de 42)
+  datos_prueba/                  las dos capturas de ese código
+  probar_accesibilidad.py        pruebas de flechas, Enter, JAWS y arranque (41 de 41)
+  probar_barras.py               pruebas de los gráficos de barras (30 de 30)
+  probar_interfaz_web.py         pruebas de la página: una tecla, seguridad, foco, voz, video (63 de 63)
+  datos_graficas/ejemplo_barras.csv  ejemplo con el formato del Gráfico I.15 (reconstruido)
+  PROBAR_VOZ.bat / probar_voz.py si no se oye nada: dice 4 frases por 4 caminos y deja diagnostico_voz.txt
+  requirements.txt               dependencias
+  datos_graficas/                copias locales de gráficas (funciona sin internet)
+  modelos/hand_landmarker.task   modelo de la mano (si falta, se descarga solo)
+  qr_placas/                     QR corto de la gráfica 2 (SVG, 32 mm)
+
+Tu config_exploracion.json NO va en este paquete: copia el tuyo de la carpeta anterior
+(tiene tu calibración y el nombre de la cámara). Si no lo copias se crea uno nuevo.
+
+Instalar (una vez; necesita internet)
+  1. Python 3.12 o posterior, 64 bits, de python.org, marcando "Add python.exe to PATH".
+  2. En la carpeta del explorador, Enter sobre INSTALAR.bat. Dice en voz alta cada paso
+     (con JAWS si está abierto) y al final pregunta si abrirlo ya.
+  Crea el acceso directo «Explorador de gráficas»:
+     · en el escritorio, con la tecla rápida Control + Alt + G;
+     · en el menú Inicio: tecla Windows, escribir "explorador", Enter.
+
+Abrir (sin VSCode ni CMD)
+  Control + Alt + G desde cualquier lugar. O Enter sobre ABRIR_EXPLORADOR en su carpeta.
+  Si ya estaba abierto, lo trae al frente y lo dice. Lo que antes salía en la consola
+  queda en registro_explorador.txt (y el arranque anterior en registro_explorador_anterior.txt).
+  Si falta algo por instalar, lo dice en voz alta y en un aviso de Windows.
+  (Para depurar sigue funcionando: py explorador_graficas_gui_qr.py)
+
+Con JAWS (igual que antes, ahora además los botones de la página los lee JAWS)
+  Si JAWS está abierto, todo lo que dice el programa lo dice JAWS, con tu voz y velocidad
+  de JAWS (no suenan dos voces). Si cierras JAWS, vuelve la voz propia del programa.
+  En la página, JAWS lee los botones por sí mismo (ya no hace falta que el programa los
+  anuncie). En la ventana antigua (--ventana) tkinter no deja que JAWS los vea, y allí el
+  programa sigue anunciando cada botón.
+  En config_exploracion.json: "lector_pantalla": "auto" (por defecto) | "pagina" | "jaws" | "propia";
+  "jaws_palabras_minuto": 260 (súbelo si tu JAWS habla rápido: el programa lo usa para
+  saber cuándo terminó una frase y no pisarla).
+
+Gráficos de barras (nuevo)
+  Se reconocen solos si la descripción dice "gráfico de barras" (o con filas "barra").
+  Cada punta del CSV se convierte en una barra desde el valor 0 hasta la punta: con el dedo
+  en cualquier parte de la barra se dice "serie. categoría: valor", con el valor exacto
+  (4,2 aunque el CSV diga 4). Las "curvas" entre puntas no se tocan (no están impresas).
+  Al empezar se dice cómo están las barras de cada categoría. En el video, cada barra se
+  dibuja con el color de su serie: sirve para comprobar que coinciden con las impresas.
+  En config_exploracion.json:
+    "barras_disposicion": "auto" (= "lado_a_lado") | "superpuestas"
+        cuando el CSV pone las barras de varias series en el mismo sitio (como el I.15):
+        lado_a_lado = en el orden de las series, de izquierda a derecha;
+        superpuestas = una delante de otra; donde se tocan se dice la más baja.
+    "ancho_barra_mm": null (se calcula con la separación entre categorías) o el ancho real.
+    "tipo_grafica": "auto" | "barras" | "lineas"     "barras_tendencias": false
+    "radio_barra_mm": 3.0  (a cuántos mm del borde de una barra todavía se oye)
+
+Más opciones (para quien acompaña)
+    1 · Escanear el código QR con la cámara (lo mismo que pulsar cualquier tecla)
+    2 · Pegar el enlace de la gráfica (o solo el código de la lámina, p. ej. 54D7E01D5C);
+        al verificarlo, la cámara se abre y la exploración empieza sola
+    3 · Escanear el código con el celular (página en la red local)
+    Ajustes: cómo se escucha el programa, dedo quieto o pinza, órdenes de voz sí/no,
+    avisos de la interfaz sí/no,
+    escuchar las instrucciones, carpeta de configuración, cerrar el programa.
+    En la cámara: autodetectar, calibrar, orientación, luz automática, tamaño del video,
+    volver al inicio y apagar la cámara.
+
+Luz automática (nuevo, activada por defecto)
+  En todo momento el programa mide la luz sobre la placa y:
+    · mueve la exposición de la cámara (entre "exposicion_min" -12 y "exposicion_max" -5):
+      la baja en un aula muy iluminada para que la placa no salga quemada y la sube en una
+      sala oscura, sin pasar del tope que mantiene los 30 fps (si la cámara pierde fps al
+      subirla, aprende su tope y vuelve atrás);
+    · corrige brillo y contraste de la imagen (la usan la mano, la placa, el QR y el video).
+  "exposicion" (p. ej. -6) es ahora solo el punto de partida, y la que se usa con L apagada.
+  Si ni así alcanza (sol directo, reflejo fuerte o casi a oscuras) lo dice con la voz.
+  En la consola, cada 10 s: "luz: exposición -9 · media 131 · quemado 0.0% · contraste x1.68".
+  Para comparar con la exposición fija:  py medir_metricas.py camara --placa ... --modo-luz fija
+
+Si con la opción 3 la página no carga en el celular
+  1. Pulsa "Permitir en el firewall" y acepta el aviso de Windows (una sola vez).
+  2. Si la red es de universidad/invitados (aísla equipos): activa la zona con cobertura
+     (hotspot) del celular y conecta la computadora a ella, o activa la zona con cobertura
+     de Windows, conecta el celular a ella y usa "Otra dirección" (192.168.137.1).
+  3. Plan C: lee el QR con la cámara del celular y escribe en la opción 1 el código del final del
+     enlace (54D7E01D5C).
+
+Comprobar
+  py probar_interaccion.py          → 29 de 29 pruebas correctas (dedo quieto y pinza)
+  py probar_ordenes_voz.py          → 7 de 7 pruebas correctas (órdenes de voz)
+  py probar_qr.py                   → 42 de 42 pruebas correctas (QR en relieve, sin cámara)
+  py probar_luz.py                  → 84 de 84 pruebas correctas (exposición y brillo con luz de casa, aula y sol)
+  py probar_accesibilidad.py        → 41 de 41 pruebas correctas (flechas, Enter, JAWS simulado, arranque)
+  py probar_barras.py               → 30 de 30 pruebas correctas (gráficos de barras)
+  py probar_interfaz_web.py         → 63 de 63 pruebas correctas (la página, sin cámara ni navegador)
+  py simular_vision.py              → autodetección y QR simulados
+  py medir_metricas.py fps          → fps reales de la cámara y qué configurar
