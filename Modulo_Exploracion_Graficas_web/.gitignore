@@ -1,0 +1,8 @@
+# Archivos que crea el programa en cada equipo: tienen rutas y datos de quien lo usa.
+registro_explorador.txt
+registro_explorador_anterior.txt
+registro_instalacion.txt
+accesos_creados.txt
+diagnostico_voz.txt
+__pycache__/
+*.pyc

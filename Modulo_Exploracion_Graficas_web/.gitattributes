@@ -1,0 +1,4 @@
+# Los .bat necesitan fin de línea de Windows (CRLF): con LF, cmd puede fallar en los saltos.
+*.bat text eol=crlf
+*.py  text eol=lf
+*.pyw text eol=lf
