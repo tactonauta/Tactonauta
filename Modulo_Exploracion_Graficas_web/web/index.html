@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="explorador-clave" content="__CLAVE__">
+<title>Explorador de gráficas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/estilo.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<!-- Lo que dice el programa: el lector de pantalla lo lee al aparecer.
+     "anuncio" espera a que termine lo que está diciendo; "anuncio-urgente" lo corta. -->
+<div id="anuncio" class="sr-only" aria-live="polite" aria-relevant="additions"></div>
+<div id="anuncio-urgente" class="sr-only" aria-live="assertive" aria-relevant="additions"></div>
+
+<header class="top">
+  <span class="wordmark">Puntito</span>
+  <span class="tagline">Explorador de gráficas con textura</span>
+</header>
+
+<div class="conexion" id="conexion" role="alert" hidden></div>
+
+<main id="contenido">
+
+  <!-- ===== ZONA DE TECLADO: cualquier tecla sirve =====
+       role="application": JAWS y NVDA dejan pasar todas las teclas a la página (sin esto,
+       en modo exploración se las quedarían). El texto grande cambia según el momento; lo
+       importante, además, se dice en voz alta. Un clic o un toque aquí es como una tecla. -->
+  <div class="zona" id="zona" role="application" tabindex="0"
+       aria-label="Explorador de gráficas. Pulsa cualquier tecla."
+       aria-describedby="zona-titulo zona-ayuda">
+    <span class="zona-tecla" aria-hidden="true"></span>
+    <p class="zona-titulo" id="zona-titulo">Pulsa cualquier tecla para empezar</p>
+    <p class="zona-ayuda" id="zona-ayuda">Pon la lámina frente a la cámara, con su código QR en la esquina de arriba a la izquierda.</p>
+  </div>
+
+  <!-- ================= INICIO ================= -->
+  <section class="screen" id="pantalla-inicio" aria-label="Inicio">
+    <p class="grafica-cargada" id="grafica-inicio" hidden></p>
+    <div class="aviso" id="aviso-inicio" hidden></div>
+
+    <details class="mas" id="mas-inicio">
+      <summary>Más opciones <span>para quien acompaña: enlace, celular, voz y ajustes</span></summary>
+
+      <div class="role-buttons">
+        <div class="opcion">
+          <button type="button" class="role-btn" id="btn-qr" aria-labelledby="btn-qr-titulo" aria-describedby="btn-qr-desc"
+                  data-aviso="Escanear el código QR con la cámara.">
+            <span class="role-num" aria-hidden="true">1</span>
+            <span class="role-title" id="btn-qr-titulo">Escanear el código QR con la cámara</span>
+            <span class="role-desc" id="btn-qr-desc">Lo mismo que pulsar cualquier tecla.</span>
+          </button>
+        </div>
+
+        <div class="opcion">
+          <button type="button" class="role-btn" id="btn-enlace" aria-labelledby="btn-enlace-titulo" aria-describedby="btn-enlace-desc"
+                  aria-expanded="false" aria-controls="panel-enlace" data-aviso="Pegar el enlace de la gráfica.">
+            <span class="role-num" aria-hidden="true">2</span>
+            <span class="role-title" id="btn-enlace-titulo">Pegar el enlace de la gráfica</span>
+            <span class="role-desc" id="btn-enlace-desc">El enlace del archivo de datos (por ejemplo, un CSV en Drive) o el código de la lámina. Al verificarlo se abre la cámara.</span>
+          </button>
+          <form class="panel" id="panel-enlace" hidden novalidate>
+            <div class="field-group">
+              <label for="enlace">Enlace o código de la gráfica</label>
+              <input type="text" id="enlace" autocomplete="off" spellcheck="false" autocapitalize="off"
+                     aria-describedby="enlace-ayuda"
+                     data-aviso="Cuadro de texto para el enlace.">
+              <span class="hint" id="enlace-ayuda">Al verificarlo, la cámara se abre sola y empieza la exploración.</span>
+            </div>
+            <div class="actions">
+              <button type="submit" class="primary" id="btn-verificar"
+                      data-aviso="Botón verificar y empezar.">Verificar y empezar</button>
+              <button type="button" class="secondary" id="btn-pegar"
+                      data-aviso="Botón pegar del portapapeles.">Pegar del portapapeles</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="opcion">
+          <button type="button" class="role-btn" id="btn-celular" aria-labelledby="btn-celular-titulo" aria-describedby="btn-celular-desc"
+                  aria-expanded="false" aria-controls="panel-celular" data-aviso="Escanear el código con el celular.">
+            <span class="role-num" aria-hidden="true">3</span>
+            <span class="role-title" id="btn-celular-titulo">Escanear el código con el celular</span>
+            <span class="role-desc" id="btn-celular-desc">Si la cámara del módulo no alcanza a leer el código: una página en el celular, en la misma red wifi.</span>
+          </button>
+          <div class="panel" id="panel-celular" hidden>
+            <div class="celular">
+              <img id="qr-celular" alt="Código QR con la dirección de la página para el celular" width="200" height="200">
+              <div>
+                <p class="celular-red" id="celular-red"></p>
+                <p class="celular-url" id="celular-url"></p>
+                <p class="hint" id="celular-otras"></p>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="button" class="secondary" id="btn-otra-ip"
+                      data-aviso="Botón otra dirección.">Otra dirección</button>
+              <button type="button" class="secondary" id="btn-firewall" hidden
+                      data-aviso="Botón permitir en el firewall.">Permitir en el firewall</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section class="bloque" aria-labelledby="titulo-ajustes">
+        <h2 id="titulo-ajustes">Ajustes</h2>
+        <fieldset class="picks">
+          <legend>¿Cómo quieres escuchar el programa?</legend>
+          <ul class="eleccion-lista">
+            <li><label><input type="radio" name="preferencia" value="auto" aria-labelledby="pref-auto-t" aria-describedby="pref-auto-d">
+              <span class="texto"><strong id="pref-auto-t">Automático</strong>
+              <span id="pref-auto-d">Si hay un lector de pantalla abierto (VoiceOver, JAWS, NVDA o Narrador), habla él; si no, la voz del programa.</span></span></label></li>
+            <li><label><input type="radio" name="preferencia" value="pagina" aria-labelledby="pref-pagina-t" aria-describedby="pref-pagina-d">
+              <span class="texto"><strong id="pref-pagina-t">Siempre mi lector de pantalla</strong>
+              <span id="pref-pagina-d">Todo lo que dice el programa lo lee tu lector, desde esta página.</span></span></label></li>
+            <li><label><input type="radio" name="preferencia" value="propia" aria-labelledby="pref-propia-t" aria-describedby="pref-propia-d">
+              <span class="texto"><strong id="pref-propia-t">La voz propia del programa</strong>
+              <span id="pref-propia-d">Para usarlo sin lector de pantalla.</span></span></label></li>
+          </ul>
+          <p class="hint" id="voz-ahora"></p>
+        </fieldset>
+        <fieldset class="picks">
+          <legend>¿Cómo pides que te lea la gráfica?</legend>
+          <ul class="eleccion-lista">
+            <li><label><input type="radio" name="modo-gesto" value="permanencia" aria-labelledby="gesto-quieto-t" aria-describedby="gesto-quieto-d">
+              <span class="texto"><strong id="gesto-quieto-t">Dedo quieto (recomendado)</strong>
+              <span id="gesto-quieto-d">Recorre la lámina con el índice; al dejarlo quieto medio segundo sobre algo, se lee.</span></span></label></li>
+            <li><label><input type="radio" name="modo-gesto" value="pinza" aria-labelledby="gesto-pinza-t" aria-describedby="gesto-pinza-d">
+              <span class="texto"><strong id="gesto-pinza-t">Pinza</strong>
+              <span id="gesto-pinza-d">Se lee mientras las puntas del índice y del dedo medio están juntas, como en la versión anterior.</span></span></label></li>
+          </ul>
+        </fieldset>
+        <div class="eleccion-lista una">
+          <label><input type="checkbox" id="ordenes-voz" aria-labelledby="ordenes-voz-t" aria-describedby="ordenes-voz-d ordenes-estado">
+            <span class="texto"><strong id="ordenes-voz-t">Órdenes de voz</strong>
+            <span id="ordenes-voz-d">Escuchar el micrófono para preguntar «¿qué es esto?», o decir «repite», «otra lámina», «silencio» o «ayuda». Funciona sin internet: el audio no sale de esta computadora.</span>
+            <span class="hint" id="ordenes-estado"></span></span></label>
+        </div>
+        <div class="eleccion-lista una">
+          <label><input type="checkbox" id="voz-interfaz" aria-labelledby="voz-interfaz-t" aria-describedby="voz-interfaz-d">
+            <span class="texto"><strong id="voz-interfaz-t">Avisos de la interfaz</strong>
+            <span id="voz-interfaz-d">Decir en voz alta los mensajes de estado (descargas, cámara, placa). La narración de la gráfica se oye siempre.</span></span></label>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="btn-instrucciones" data-aviso="Botón escuchar las instrucciones.">Escuchar las instrucciones</button>
+          <button type="button" class="secondary" id="btn-config" data-aviso="Botón abrir la carpeta de configuración.">Abrir la carpeta de configuración</button>
+          <button type="button" class="danger" id="btn-cerrar" data-aviso="Botón cerrar el programa.">Cerrar el programa</button>
+        </div>
+        <p class="rutas hint" id="rutas"></p>
+      </section>
+
+      <section class="bloque" aria-labelledby="titulo-teclas">
+        <h2 id="titulo-teclas">Cómo se usa</h2>
+        <ul class="como">
+          <li><strong>Cualquier tecla</strong> sirve: letras, números, Espacio, Enter, flechas, Escape… No hace falta buscar ninguna.</li>
+          <li>Al abrir: pulsa una tecla y la cámara busca el código QR de la lámina. Al leerlo, la exploración empieza sola.</li>
+          <li>Explorando: <strong>toca</strong> una tecla para repetir la descripción de la gráfica; <strong>mantenla pulsada</strong> un momento para cambiar de lámina.</li>
+          <li>Para escuchar la gráfica: recorre la lámina con el dedo índice y <strong>déjalo quieto</strong> medio segundo sobre lo que quieras oír. Mientras lo mueves, el programa calla. (En Ajustes se puede volver a la pinza.)</li>
+          <li>También puedes <strong>preguntar en voz alta</strong>: «¿qué es esto?» lee lo que hay bajo tu dedo. Además: «repite», «otra lámina», «silencio» y «ayuda». Con auriculares se entiende mejor.</li>
+          <li>No cuentan Mayús, Control, Alt, Comando, Insert ni Bloq Mayús, ni las combinaciones con ellas: así siguen funcionando las teclas de tu lector de pantalla y del sistema.</li>
+        </ul>
+      </section>
+    </details>
+  </section>
+
+  <!-- ================= CÁMARA ================= -->
+  <section class="screen" id="pantalla-camara" aria-label="Cámara" hidden>
+    <div class="camara">
+      <div class="camara-lado">
+        <p class="grafica-cargada" id="grafica-camara" hidden></p>
+        <div class="aviso" id="aviso-camara" hidden></div>
+
+        <div class="elemento" id="caja-elemento" hidden>
+          <span class="elemento-rotulo">Bajo tus dedos</span>
+          <span class="elemento-texto" id="elemento"></span>
+        </div>
+
+        <details class="mas" id="mas-camara">
+          <summary>Más opciones <span>para quien acompaña: placa, cámara, volver</span></summary>
+          <div class="camara-acciones" role="group" aria-label="Opciones de la cámara">
+            <button type="button" class="accion" id="btn-autodet" data-aviso="Botón autodetectar la placa.">Autodetectar placa</button>
+            <button type="button" class="accion" id="btn-calibrar" aria-pressed="false" aria-describedby="calibrar-ayuda"
+                    data-aviso="Botón calibrar la placa con cuatro clics.">Calibrar la placa</button>
+            <button type="button" class="accion" id="btn-orientacion" data-aviso="Botón orientación de la cámara.">Orientación de la cámara</button>
+            <button type="button" class="accion" id="btn-luz" aria-pressed="true" data-aviso="Botón luz automática.">Luz automática</button>
+            <button type="button" class="accion" id="btn-video-menos" data-aviso="Botón video más pequeño.">Video más pequeño</button>
+            <button type="button" class="accion" id="btn-video-mas" data-aviso="Botón video más grande.">Video más grande</button>
+            <button type="button" class="secondary ancho" id="btn-volver" data-aviso="Botón volver al inicio y apagar la cámara.">Volver al inicio y apagar la cámara</button>
+          </div>
+          <p class="hint" id="calibrar-ayuda">Calibrar requiere a una persona vidente: hace clic en las cuatro esquinas de la placa sobre el video.</p>
+        </details>
+      </div>
+
+      <figure class="camara-video" id="marco-video">
+        <div class="video-caja" id="video-caja">
+          <img id="video" alt="Imagen de la cámara con la lámina">
+          <p class="video-espera" id="video-espera">Abriendo la cámara…</p>
+        </div>
+        <figcaption id="video-pie">Imagen de la cámara.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================= CERRADO ================= -->
+  <section class="screen" id="pantalla-cerrado" aria-labelledby="titulo-cerrado" hidden>
+    <h1 id="titulo-cerrado" tabindex="-1">El programa se cerró</h1>
+    <p class="lede">La cámara está apagada. Ya puedes cerrar esta pestaña del navegador.
+      Para volver a usarlo, ábrelo otra vez desde su acceso directo.</p>
+  </section>
+
+</main>
+
+<footer class="bottom">Explorador de gráficas con textura · Tactonauta. Esta página la abre el propio programa, solo en esta computadora; la cámara no sale de ella.</footer>
+
+</body>
+</html>
