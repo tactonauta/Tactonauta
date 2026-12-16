@@ -43,6 +43,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from qr_relieve import LectorRelieve
+
 
 # ============================================================
 # CONSTANTES
@@ -356,6 +358,14 @@ class DeteccionPlaca:
     error_estimado_mm: float | None
     contorno: np.ndarray | None = None
 
+    def dudosa(self, datos=None):
+        """El contorno llega al borde de la imagen y no se reconoce nada que confirme la placa (ni la
+        esquina recortada ni un lado cortado que se haya reconstruido): suele ser la placa unida
+        a un reflejo o al soporte. Es peor usarla que quedarse con la calibración anterior."""
+        esperada = getattr(datos, "esquina_recortada", "") if datos is not None else ""
+        return bool(self.bordes_imagen and not self.reconstruida and self.confianza != "alta"
+                    and (not esperada or self.esquina_vista is None))
+
     def registro(self, datos, origen="autodeteccion"):
         return Registro.desde_esquinas(self.esquinas, datos.ancho_ref, datos.alto_ref, datos.estirar,
                                        origen, self.error_estimado_mm)
@@ -596,6 +606,27 @@ def _esquina_recortada_vista(esq, pts_utiles, w, h, recorte_px):
     return None
 
 
+def _bordes_tocados(contorno, w, h):
+    """Lados de la imagen que toca el contorno ("arriba", "abajo", ...)."""
+    pts = contorno.reshape(-1, 2)
+    return [nombre for nombre, sel in (("arriba", pts[:, 1] <= 2), ("abajo", pts[:, 1] >= h - 3),
+                                       ("izquierda", pts[:, 0] <= 2), ("derecha", pts[:, 0] >= w - 3))
+            if sel.sum() >= 5]
+
+
+def _deformada(esq, bordes, w, h):
+    """¿El contorno se unió a algo que sale de la imagen (un reflejo, el soporte, otra hoja)?
+    Entonces una esquina se va fuera de la imagen y los lados opuestos dejan de medir lo mismo.
+    Pasaba con la placa de acrílico: 15 de 45 detecciones con una esquina a 40-115 px por encima."""
+    if not bordes:
+        return False
+    lados = [float(np.hypot(*(esq[(i + 1) % 4] - esq[i]))) for i in range(4)]
+    parecidos = min(min(lados[0], lados[2]) / max(lados[0], lados[2]),
+                    min(lados[1], lados[3]) / max(lados[1], lados[3]))
+    fuera = max(-float(esq.min()), float((esq[:, 0] - (w - 1)).max()), float((esq[:, 1] - (h - 1)).max()))
+    return fuera > 0.03 * max(lados) and parecidos < 0.93
+
+
 def _evaluar(contorno, w, h, aspecto, esperada, recorte_mm, dims_mm):
     """Puntuación de un contorno como placa (o None si no lo es)."""
     area_c = float(cv2.contourArea(contorno))
@@ -609,6 +640,9 @@ def _evaluar(contorno, w, h, aspecto, esperada, recorte_mm, dims_mm):
     if not cv2.isContourConvex(q):
         return None
     if any(abs(a - 90) > 25 for a in _angulos(esq)):
+        return None
+    bordes = _bordes_tocados(contorno, w, h)
+    if _deformada(esq, bordes, w, h):
         return None
     lados = [float(np.hypot(*(esq[(i + 1) % 4] - esq[i]))) for i in range(4)]
     ancho_px, alto_px = (lados[0] + lados[2]) / 2, (lados[1] + lados[3]) / 2
@@ -637,6 +671,10 @@ def _evaluar(contorno, w, h, aspecto, esperada, recorte_mm, dims_mm):
         s = (ancho_px / dims_mm[0] + alto_px / dims_mm[1]) / 2
         recorte_px = recorte_mm / math.sqrt(2) * s
     i_rec = _esquina_recortada_vista(esq, utiles, w, h, recorte_px)
+    if bordes:
+        puntos -= 0.25                           # preferir un contorno que no toque el borde
+        if esperada in NOMBRES_ESQUINAS and i_rec is not None and i_rec != NOMBRES_ESQUINAS.index(esperada):
+            i_rec = None                         # con el contorno cortado, esa "esquina recortada" no es fiable
     if esperada:
         puntos += 0.6 if i_rec is not None else -0.2
     elif i_rec is not None:
@@ -646,11 +684,6 @@ def _evaluar(contorno, w, h, aspecto, esperada, recorte_mm, dims_mm):
     fuera = bool((esq[:, 0] < 0).any() or (esq[:, 1] < 0).any() or (esq[:, 0] > w - 1).any() or (esq[:, 1] > h - 1).any())
     if fuera:
         puntos -= 0.1
-    bordes = []
-    for nombre, sel in (("arriba", pts[:, 1] <= 2), ("abajo", pts[:, 1] >= h - 3),
-                        ("izquierda", pts[:, 0] <= 2), ("derecha", pts[:, 0] >= w - 3)):
-        if sel.sum() >= 5:
-            bordes.append(nombre)
     return {"esq": esq, "residuo": residuo, "reconstruida": reconstruida, "puntos": puntos,
             "i_rec": i_rec, "relleno": relleno, "bordes": bordes, "contorno": contorno,
             "s": (ancho_px + alto_px) / 2}
@@ -1209,6 +1242,10 @@ class ZoomQR:
         self.cada_s = 1.0                             # cada cuánto se vuelve a buscar la placa
         self.loc, self._t_loc = None, 0.0
         self._n, self._k_ok = 0, 0
+        self.relieve = LectorRelieve() if cfg.get("qr_relieve", True) else None
+        self._toca_relieve = True                     # (empieza el rápido) se alternan: los lectores de siempre y el de relieve
+        self._por_relieve = False                     # la última lectura buena fue del de relieve
+        self._reg_relieve = None                      # placa con la que se enderezó la última vez
         self.ultima = {"placa": False}
 
     def localizar(self, frame, orientacion="ninguno"):
@@ -1249,9 +1286,57 @@ class ZoomQR:
             res.append((poli, (max(0.0, x0), max(0.0, y0), min(w - 1.0, x1), min(h - 1.0, y1)), dentro))
         return res
 
+    LADO_MM = 60.0              # cuánto de la esquina de la placa mira el lector de relieve (el código
+    FUERA_MM = 6.0              # va de 10 a 40 mm), y cuánto por fuera del borde, por si la placa se vio corrida
+
+    def _leer_relieve(self, frame, orientacion, presupuesto_ms, k=0):
+        """Lector de códigos en relieve (qr_relieve.py), sobre la esquina k de la placa ya enderezada
+        o, sin placa a la vista, sobre la imagen entera."""
+        h, w = frame.shape[:2]
+        if self.loc is not None:
+            reg, W, H = self.loc["registro"], self.plantilla.ancho_ref, self.plantilla.alto_ref
+            if self._reg_relieve is not None and self._reg_relieve[1:] == (k, (h, w)) \
+                    and self._reg_relieve[0].diferencia_mm(reg)[1] < 4.0:
+                reg = self._reg_relieve[0]            # quieta: mismo encuadre, para promediar imágenes
+            else:
+                self._reg_relieve = (reg, k, (h, w))
+                self.relieve.olvidar()
+            pm = min(5.0, max(1.8, reg.px_por_mm()))
+            L, F = self.LADO_MM, self.FUERA_MM
+            x0 = -F if k in (0, 3) else W + F - L
+            y0 = -F if k in (0, 1) else H + F - L
+            M = reg.H @ np.array([[1 / pm, 0, x0], [0, 1 / pm, y0], [0, 0, 1.0]])
+            lado = int(L * pm)
+            rec = cv2.warpPerspective(frame, M, (lado, lado), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                      borderMode=cv2.BORDER_REPLICATE)
+            giros = (0,) if self.loc["segura"] else (0, 2, 1, 3)
+            texto, esq = self.relieve.leer(rec, (0.9 * pm, 1.65 * pm), presupuesto_ms, giros)
+            return texto, None if esq is None else _aplicar_h(M, esq)
+        if self._reg_relieve is not None:
+            self._reg_relieve = None
+            self.relieve.olvidar()
+        f = min(1.0, 600.0 / max(h, w))               # la placa en la mano: el código puede estar en cualquier sitio
+        rec = frame if f == 1.0 else cv2.resize(frame, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        lado = min(rec.shape[:2])
+        g = {"ninguno": 0, "90": 3, "180": 2, "270": 1}.get(orientacion, 0)
+        texto, esq = self.relieve.leer(rec, (lado / 150.0, lado / 25.0), presupuesto_ms, (g,))
+        return texto, None if esq is None else esq / f
+
+    def _con_relieve(self, frame, orientacion, resto, k=0):
+        texto, esq = self._leer_relieve(frame, orientacion, max(350.0, resto or 600.0), k)
+        lec = self.lector
+        self.ultima["calidad"] = self.relieve.calidad
+        if texto:
+            self._por_relieve = True
+            lec.invertido, lec.variante = False, None
+            lec.esquinas, lec.orientacion = esq, orientacion_desde_qr(esq)
+        return texto, (None if esq is None or (not texto and self.relieve.calidad < 0.5)
+                       else np.asarray(esq, "float32").reshape(-1, 1, 2))
+
     def leer(self, frame, orientacion="ninguno", presupuesto_ms=None):
         t0 = time.perf_counter()
         h, w = frame.shape[:2]
+        self._toca_relieve = self.relieve is not None and (self._por_relieve or not self._toca_relieve)
         ahora = time.time()
         if (self.loc is None and ahora - self._t_loc > 0.5) or ahora - self._t_loc > self.cada_s \
                 or (self.loc is not None and self.loc["forma"] != (h, w)):
@@ -1264,6 +1349,8 @@ class ZoomQR:
         resto = None if presupuesto_ms is None else max(40.0, presupuesto_ms - 1000 * (time.perf_counter() - t0))
         if self.loc is None:                         # sin placa a la vista: la imagen entera
             self.ultima = {"placa": False}
+            if self._toca_relieve:
+                return self._con_relieve(frame, orientacion, resto)
             return self.lector.leer(frame, presupuesto_ms=resto)
         zonas = self.zonas(self.loc)
         # Con la esquina recortada a la vista se sabe dónde está el QR: se lee siempre esa esquina.
@@ -1274,13 +1361,20 @@ class ZoomQR:
         if not self.loc["segura"] and self._n % 4 == 0:
             k = (self._k_ok + self._n // 4) % 4
         poli, caja, dentro = zonas[k]
-        texto, pol = self.lector.leer(frame, roi=caja, presupuesto_ms=resto)
+        self.ultima = {}
+        if self._toca_relieve:
+            texto, pol = self._con_relieve(frame, orientacion, resto, k)
+        else:
+            texto, pol = self.lector.leer(frame, roi=caja, presupuesto_ms=resto)
+        calidad = self.ultima.get("calidad")
         if texto:
             self._k_ok = k
         pv, cv_, dv = zonas[self._k_ok]
         self.ultima = {"placa": True, "zona": pv, "caja": cv_, "esquina": self._k_ok, "dentro": dv,
                        "px_por_mm": self.loc["px_por_mm"], "segura": self.loc["segura"],
                        "px_por_modulo": self.loc["px_por_mm"] * self.modulo_mm}
+        if calidad is not None:
+            self.ultima["calidad"] = calidad
         return texto, pol
 
     def nitidez(self, frame, loc, mm_px=8.0):
@@ -1594,6 +1688,9 @@ def contorno_placa_mm(datos):
     return np.array(esq[:i] + [pa.tolist(), pb.tolist()] + esq[i + 1:], float)
 
 
+AYUDA_ACTIVACION = {"tecla": "Espacio: leer", "quieto": "Dedo quieto: leer", "pinza": "Junta medio + indice"}
+
+
 class Superposicion:
     """Dibuja la gráfica sobre el video con el registro. Las coordenadas en px se
     calculan una vez por cambio de registro (no en cada frame)."""
@@ -1636,7 +1733,7 @@ class Superposicion:
         else:
             cv2.line(frame, g[1], g[2], color, grosor)
 
-    def dibujar(self, frame, elemento_id=None, dedos=None, pinza=False, texto=None):
+    def dibujar(self, frame, elemento_id=None, dedos=None, pinza=False, texto=None, activacion="pinza"):
         """dedos: (índice_px, medio_px) o None. texto: lo que se muestra arriba (el 'corto')."""
         h, _w = frame.shape[:2]
         if self.placa is not None:
@@ -1665,12 +1762,15 @@ class Superposicion:
         g = self.geo.get(elemento_id) if elemento_id is not None else None
         if g is not None:                                         # elemento señalado: resaltado
             self._trazar(frame, g, (255, 255, 255), 4 if g[0] == "segmento" else 2)
-        if dedos is not None:                                     # los dedos encima de todo
+        if dedos is not None and activacion != "pinza":           # solo cuenta el índice
+            cv2.circle(frame, tuple(int(round(v)) for v in dedos[0]), 8, (255, 0, 0), -1)
+        elif dedos is not None:                                   # los dedos encima de todo
             (ix, iy), (mx, my) = ((int(round(a)), int(round(b))) for a, b in dedos)
             cv2.circle(frame, (mx, my), 8, (255, 0, 0), -1)
             cv2.circle(frame, (ix, iy), 8, (255, 0, 0), -1)
             cv2.line(frame, (mx, my), (ix, iy), (255, 0, 0), 2)
-        cv2.putText(frame, "AUDIO ACTIVO" if pinza else "Junta medio + indice",
+        pinza = pinza and activacion == "pinza"
+        cv2.putText(frame, "AUDIO ACTIVO" if pinza else AYUDA_ACTIVACION.get(activacion, ""),
                     (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                     (0, 255, 0) if pinza else (255, 255, 255), 2)
         if texto:
@@ -1723,6 +1823,11 @@ class AutoLuz:
          · sube si está oscura y a sus partes claras les queda margen;
          · nunca pasa de "exposicion_max" (-5 ≈ 1/32 s: lo más largo que cabe a 30 fps) y,
            si al alargarla la cámara pierde fps, aprende ese tope y vuelve atrás;
+         · LUZ EXTRA ("luz_extra"): si con ese tope la placa sigue muy oscura, deja entrar hasta
+           el doble o el cuádruple de luz ("exposicion_max_extra", -4 ≈ 1/16 s) aunque la cámara
+           baje a 15 fps: a oscuras el modelo no ve la mano, y aclarar la imagen después no lo
+           arregla. Si la cámara ya va a 15 fps ese paso no cuesta nada y se usa antes. Vuelve
+           al tope normal en cuanto hay luz;
          · entre "oscura" y "quemada" hay una zona amplia sin cambios: el ajuste fino lo
            hace la capa 2, que no tiene saltos;
          · tras cada cambio espera a que se vea antes de decidir otro, no vuelve enseguida a
@@ -1740,7 +1845,7 @@ class AutoLuz:
         luz.iniciar(valor_inicial)
         salida = luz.procesar(frame, roi, n_camara)     # roi = (x0, y0, x1, y1) o None
         pedido = luz.tomar_pedido()                     # (valor,) para Captura.pedir_exposicion
-        aviso = luz.tomar_aviso()                       # "claro" | "oscuro" | None
+        aviso = luz.tomar_aviso()                       # "claro" | "oscuro" | "extra" | None
     """
 
     GAMMA_SRGB = 2.2          # el gris de 8 bits ≈ luz^(1/2.2): 1 paso de exposición ≈ ×1,37 en gris
@@ -1752,6 +1857,9 @@ class AutoLuz:
     SIN_RESPUESTA_S = 15.0    # cuánto dura un tope aprendido porque la imagen no cambió
     AVISO_TRAS_S = 4.0
     AVISO_CADA_S = 90.0
+    OSCURA = 55               # gris medio por debajo del cual, ya en el tope, entra la luz extra
+    SUFICIENTE = 80           # gris que tendría la placa en el tope normal para quitar la luz extra
+    EXTRA_TRAS_S = 1.5
 
     def __init__(self, cfg, escala=None, depurar=None):
         self.cfg = cfg
@@ -1762,15 +1870,21 @@ class AutoLuz:
         if self.escala == "log2":
             self.minimo = float(cfg.get("exposicion_min", -12))
             self.maximo = float(cfg.get("exposicion_max", -5))
+            self.maximo_extra = max(self.maximo, float(cfg.get("exposicion_max_extra", -4)))
             self.defecto = -6.0
         else:                                      # V4L2: 100 µs; 330 ≈ 1/30 s
             self.minimo = float(cfg.get("exposicion_lineal_min", 2))
             self.maximo = float(cfg.get("exposicion_lineal_max", 330))
+            self.maximo_extra = max(self.maximo, float(cfg.get("exposicion_lineal_max_extra", 625)))
             self.defecto = 150.0
         self.objetivo = float(cfg.get("luz_objetivo", 120))
         self.fuerza = min(1.0, max(0.0, float(cfg.get("luz_correccion", 1.0))))
         self.ganancia_max = max(1.0, float(cfg.get("luz_ganancia_max", 2.2)))
         self.valor = None                  # exposición manual pedida (None = no la controla)
+        self.forzada = False
+        self.extra_permitida = bool(cfg.get("luz_extra", True))
+        self.extra = False                 # luz extra en uso (más luz a cambio de fps)
+        self._t_oscuro = None
         self.cambios = 0
         self.ultimo = None                 # últimas medidas (sin corregir) de la zona medida
         self.ganancia, self.gamma = 1.0, 1.0
@@ -1790,7 +1904,7 @@ class AutoLuz:
         self._lo = self._hi = self._med = None
         self._lut = None
         self._desde = {"claro": None, "oscuro": None}
-        self._avisado = {"claro": -1e9, "oscuro": -1e9}
+        self._avisado = {"claro": -1e9, "oscuro": -1e9, "extra": -1e9}
         self._aviso = None
 
     # ---- estado ----
@@ -1816,7 +1930,8 @@ class AutoLuz:
         u = self.ultimo or {}
         exp = "driver" if self.valor is None else f"{self.valor:g}"
         return (f"luz: exposición {exp} · media {u.get('media', 0):.0f} · quemado "
-                f"{100 * u.get('quemado', 0):.1f}% · contraste x{self.ganancia:.2f} · gamma {self.gamma:.2f}")
+                f"{100 * u.get('quemado', 0):.1f}% · contraste x{self.ganancia:.2f} · gamma {self.gamma:.2f}"
+                + (" · luz extra" if self.extra else ""))
 
     # ---- control desde fuera ----
     def iniciar(self, valor=None, ahora=None):
@@ -1834,6 +1949,7 @@ class AutoLuz:
         self.activo = bool(activo)
         if not self.activo:
             self.valor, self._pedido, self._lut, self._lo = None, None, None, None
+            self.extra, self._t_oscuro = False, None
             self.ganancia, self.gamma = 1.0, 1.0
 
     def tomar_pedido(self):
@@ -1849,6 +1965,16 @@ class AutoLuz:
         if not self.activo or self._lut is None or frame is None:
             return frame
         return cv2.LUT(frame, self._lut)
+
+    def forzar(self, v, ahora=None):
+        """Búsqueda de exposición para el QR: usar 'v' hasta nuevo aviso (None = volver al ajuste solo)."""
+        ahora = time.monotonic() if ahora is None else ahora
+        self.forzada = v is not None
+        if v is not None and self.controlando:
+            self._descartados.clear()
+            self._cambiar(float(v), ahora, "prueba para el QR")
+        elif v is None:
+            self._ventana, self._antes, self._t_cambio = [], None, ahora
 
     # ---- medida ----
     def medir(self, frame, roi=None):
@@ -1891,7 +2017,7 @@ class AutoLuz:
             self._marcas.append((ahora, n_camara))
             if len(self._marcas) > 150:
                 del self._marcas[:30]
-        if self.controlando and not self._seguir_fps(ahora):
+        if self.controlando and not self.forzada and not self._seguir_fps(ahora) and not self._revisar_extra(est, ahora):
             self._controlar(est, ahora)
         self._vigilar(est, ahora)
         self._actualizar_lut(est, ahora)
@@ -1906,10 +2032,51 @@ class AutoLuz:
     def _pasos(self, a, b):
         return (b - a) if self.escala == "log2" else math.log2(max(b, 1e-6) / max(a, 1e-6))
 
+    def _techo_normal(self):
+        """Lo más largo sin perder fps. Si la cámara ya va a 15 fps, cabe la exposición extra."""
+        lenta = self._fps_ref is not None and self._fps_ref[0] <= 17
+        t = self.maximo_extra if (self.extra_permitida and lenta) else self.maximo
+        return t if self.tope_fps is None else min(t, self.tope_fps)
+
+    def _revisar_extra(self, est, ahora):
+        """Pone o quita la luz extra. True si acaba de cambiar la exposición."""
+        if not self.extra_permitida or self._pedido is not None or ahora - self._t_cambio < self.ESPERA_S:
+            return False
+        normal = self._techo_normal()
+        if self.extra:
+            de_mas = self._pasos(normal, self.valor)        # pasos por encima del tope normal
+            if de_mas <= 1e-6:
+                self.extra = False
+            elif est["media"] / 2.0 ** (de_mas / self.GAMMA_SRGB) >= self.SUFICIENTE:
+                self.extra, self._t_oscuro = False, None
+                self._descartados.clear()
+                self._cambiar(normal, ahora, "ya hay luz: vuelvo a los fps normales")
+                return True
+            return False
+        en_tope = self.valor >= normal - 1e-6 and self._fps_ref is not None
+        if not (en_tope and est["media"] < self.OSCURA and self._pasos(normal, self.maximo_extra) > 1e-6):
+            self._t_oscuro = None
+            return False
+        if self._t_oscuro is None:
+            self._t_oscuro = ahora
+        if ahora - self._t_oscuro < self.EXTRA_TRAS_S:
+            return False
+        self.extra, self._t_oscuro = True, None
+        self._descartados.clear()
+        self._limite_temporal.pop(+1, None)
+        falta = self.GAMMA_SRGB * math.log2(self.objetivo / max(est["media"], 1.0))
+        pasos = max(1, min(2, int(round(falta))))
+        self._cambiar(min(self.maximo_extra, self._mover(self.valor, pasos)), ahora, "poca luz: luz extra",
+                      est["media"], est["quemado"])
+        if ahora - self._avisado["extra"] >= self.AVISO_CADA_S:
+            self._avisado["extra"], self._aviso = ahora, "extra"
+        return True
+
     def _techo(self, ahora):
-        t = self.maximo
-        if self.tope_fps is not None:
-            t = min(t, self.tope_fps)
+        if self.extra:
+            t = self.maximo_extra
+        else:
+            t = self._techo_normal()
         lim = self._limite_temporal.get(+1)
         if lim is not None and lim[1] > ahora:
             t = min(t, lim[0])
@@ -1934,7 +2101,7 @@ class AutoLuz:
     def _seguir_fps(self, ahora):
         """fps de la cámara con la exposición actual. Recuerda la exposición más larga que aún
         da los fps buenos; si con una más larga bajan, ese es el tope: vuelve a él (True)."""
-        if self._pedido is not None:
+        if self._pedido is not None or self.extra:     # con la luz extra ya se cuenta con menos fps
             return False
         fps = self._fps(max(ahora - 1.2, self._t_cambio + 0.3))
         if fps is None:
@@ -2238,6 +2405,60 @@ class MedidorVision:
 # ============================================================
 # HILO DE VISIÓN (cámara + QR + registro + exploración)
 # ============================================================
+class BuscadorExposicion:
+    """Busca la exposición con la que mejor se ve el código, cuando no se lee.
+
+    Es una búsqueda por mitades: prueba a los dos lados de la actual con un paso de 2, se queda con la
+    mejor, parte el paso a la mitad y repite: 4 a 6 pruebas en vez de recorrer las 9 exposiciones. (Una
+    búsqueda binaria pura no sirve: la calidad no crece siempre hacia el mismo lado, sube y luego baja.)
+    La nota de cada una es la 'calidad' de qr_relieve: cuánto se separan los módulos conocidos. El
+    brillo y el contraste no se buscan: el lector los calcula en cada imagen."""
+
+    ESPERA_S = 0.6          # lo que tarda en verse el cambio
+    LECTURAS = 2            # intentos por exposición
+
+    def __init__(self, inicial, minimo, maximo, paso=2):
+        self.minimo, self.maximo, self.paso = minimo, maximo, paso
+        self.centro = float(inicial)
+        self.notas = {}
+        self.actual, self._lista, self._t = self.centro, [], -1e9
+        self.terminada = False
+
+    def empezar(self, ahora):
+        self._t = ahora
+        return self.actual
+
+    def _siguiente(self):
+        while True:
+            for v in (self.centro, self.centro - self.paso, self.centro + self.paso):
+                if self.minimo <= v <= self.maximo and v not in self.notas:
+                    return v
+            mejor = max(self.notas, key=lambda v: (self.notas[v], -abs(v - self.centro)))
+            if mejor != self.centro:
+                self.centro = mejor
+                if self.paso >= 2:              # ya se sabe el lado: afinar
+                    self.paso = 1
+                continue
+            if self.paso <= 1:
+                self.terminada = True
+                return self.centro
+            self.paso //= 2
+
+    def anotar(self, t_imagen, calidad, ahora):
+        """Una lectura fallida. Devuelve la exposición que hay que poner, o None si no cambia."""
+        if self.terminada or t_imagen < self._t + self.ESPERA_S:
+            return None
+        self._lista.append(float(calidad or 0.0))
+        if len(self._lista) < self.LECTURAS:
+            return None
+        self.notas[self.actual], self._lista = max(self._lista), []
+        v = self._siguiente()
+        if v == self.actual:
+            return None
+        self.actual, self._t = v, ahora
+        return v
+
+
 class MotorVision(threading.Thread):
     """Lee la cámara en un hilo propio y le pasa a la GUI:
          · self.cola_frames  → (datos_imagen, (ancho, alto), escala_vista, formato)
@@ -2254,6 +2475,7 @@ class MotorVision(threading.Thread):
         self.cola, self.voz, self.cfg = cola_eventos, voz, cfg
         self.cola_frames = queue.Queue(maxsize=1)
         self._parar = threading.Event()
+        self._dejar_busqueda = False
         self.modo = "vista"
         self.datos = None
         self.hoja = tuple(cfg["hoja"])
@@ -2311,12 +2533,16 @@ class MotorVision(threading.Thread):
         self._t_zoom, self._zoom_avisado = None, False
         # Luz: exposición de la cámara + brillo/contraste automáticos (tecla L).
         self.luz = AutoLuz(cfg)
+        self._buscador = None                     # búsqueda de exposición para el QR (BuscadorExposicion)
+        self._t_sin_leer, self._t_busqueda = None, -1e9
+        self._qr_t_frame = 0.0
         self._luz_pedida = None                   # True / False desde la GUI (se aplica en este hilo)
 
     # ---- control desde la GUI ----
     def set_modo(self, modo):
         self.modo = modo
         self._t_visto = time.time()
+        self._dejar_busqueda = True               # (se atiende en el hilo de la cámara)
         if modo == "qr":
             self._t_zoom, self._zoom_avisado = None, False
         if modo == "explorar":
@@ -2339,6 +2565,17 @@ class MotorVision(threading.Thread):
 
     def set_clics(self, clics):
         self._clics = list(clics)
+
+    def pedir_lectura(self):
+        """Espacio: leer lo que toca el índice (False si aún no se está explorando)."""
+        if self.modo != "explorar" or self.interaccion is None:
+            return False
+        self.interaccion.pedir_lectura()
+        return True
+
+    def cambiar_activacion(self, modo):
+        if self.interaccion is not None:
+            self.interaccion.cambiar_activacion(modo)
 
     def pedir_autodetectar(self):
         self._autodetectar = True
@@ -2477,6 +2714,9 @@ class MotorVision(threading.Thread):
 
     def _ajustar_luz(self, frame):
         luz = self.luz
+        if self._dejar_busqueda:
+            self._dejar_busqueda, self._t_sin_leer = False, None
+            self._terminar_busqueda()
         if self._luz_pedida is not None:
             activo, self._luz_pedida = self._luz_pedida, None
             if activo and not luz.activo:
@@ -2505,7 +2745,10 @@ class MotorVision(threading.Thread):
             _TOPE_FPS_APRENDIDO[self.clave_camara] = luz.tope_fps
         aviso = luz.tomar_aviso()
         if aviso and self.modo in ("qr", "explorar") and self.cfg.get("avisar_luz", True):
-            if aviso == "oscuro":
+            if aviso == "extra":
+                texto = ("Hay poca luz. Dejo entrar más luz en la cámara; mueve el dedo más despacio. "
+                         "Si puedes, enciende una lámpara.")
+            elif aviso == "oscuro":
                 texto = ("Hay poca luz sobre la gráfica y la cámara ya está al máximo. "
                          "Si puedes, enciende una lámpara o acércala.")
             else:
@@ -2830,8 +3073,49 @@ class MotorVision(threading.Thread):
             except Exception:
                 traceback.print_exc()
                 texto, poli, orient = None, None, None
+            info["t_imagen"] = self._qr_t_frame
             self._qr_res = (texto, poli, time.time(), orient, self._qr_frame.shape[:2], info)
             self._qr_nuevo.clear()
+
+    def _buscar_exposicion(self, texto, info):
+        """Si el código lleva unos segundos sin leerse, probar otras exposiciones (ver BuscadorExposicion)."""
+        luz, ahora = self.luz, time.monotonic()
+        if texto or not (luz.controlando and self.cfg.get("qr_busca_exposicion", True)):
+            self._terminar_busqueda()
+            self._t_sin_leer = None
+            return
+        if self._t_sin_leer is None:
+            self._t_sin_leer = ahora
+        if info.get("calidad") is None:
+            return
+        b = self._buscador
+        if b is None:
+            if ahora - self._t_sin_leer < 4.0 or ahora - self._t_busqueda < 20.0 or not luz.listo:
+                return
+            b = self._buscador = BuscadorExposicion(luz.valor, luz.minimo, luz.maximo_extra) \
+                if luz.escala == "log2" else None
+            if b is None:                         # (en Linux la escala no es de pasos: no se busca)
+                self._t_busqueda = ahora
+                return
+            luz.forzar(b.empezar(ahora))
+            self._hablar_guia("Aún no leo el código. Pruebo con más y con menos luz; mantén la placa quieta.", cada=0)
+            return
+        v = b.anotar(info.get("t_imagen", 0.0), info["calidad"], ahora)
+        if v is not None:
+            luz.forzar(v, ahora)
+            if self.zoom is not None and self.zoom.relieve is not None:
+                self.zoom.relieve.olvidar()       # no promediar imágenes de luces distintas
+        if b.terminada and self._t_busqueda < b._t:
+            self._t_busqueda = ahora
+            print("QR: exposiciones probadas (calidad): " + " · ".join(
+                f"{e:g}: {c:.2f}" for e, c in sorted(b.notas.items())) + f" → {b.centro:g}")
+        if b.terminada and ahora - self._t_busqueda > 15.0:
+            self._terminar_busqueda()             # ni así: se vuelve al ajuste de siempre y se repetirá
+
+    def _terminar_busqueda(self):
+        if self._buscador is not None:
+            self._buscador, self._t_busqueda = None, time.monotonic()
+            self.luz.forzar(None)
 
     def _paso_qr(self, crudo):
         """El QR se lee sobre la imagen tal cual llega de la cámara (en otro hilo, con zoom a
@@ -2843,7 +3127,7 @@ class MotorVision(threading.Thread):
             self._hilo_qr.start()
         h, w = crudo.shape[:2]
         if not self._qr_nuevo.is_set():              # trabajador libre: dale el frame actual
-            self._qr_frame = crudo.copy()
+            self._qr_frame, self._qr_t_frame = crudo.copy(), time.monotonic()
             self._qr_nuevo.set()
         ahora = time.time()
         res = self._qr_res
@@ -2853,6 +3137,7 @@ class MotorVision(threading.Thread):
         texto = poli = None
         if res is not None and res[2] != self._t_res_visto:     # resultado nuevo del lector
             self._t_res_visto = res[2]
+            self._buscar_exposicion(res[0], res[5])
             if res[0] is None and res[1] is not None:
                 centro = res[1].reshape(-1, 2).mean(axis=0)
                 cerca = (self._centro_prev is not None and
@@ -2890,7 +3175,7 @@ class MotorVision(threading.Thread):
             elif not self._zoom_avisado:
                 self._zoom_avisado = self._hablar_guia("Encontré la placa. Estoy leyendo el código de su "
                                                        "esquina; mantenla quieta.", cada=0)
-            elif ahora - self._t_zoom > 15:
+            elif ahora - self._t_zoom > 15 and (self._buscador is None or self._buscador.terminada):
                 self._hablar_guia("Todavía no puedo leer el código. Puede tener poco contraste o estar "
                                   "dañado. Puedes acercarlo a la cámara, o pulsar Escape y usar F2 para "
                                   "elegir la gráfica.", cada=20)
@@ -3006,7 +3291,8 @@ class MotorVision(threading.Thread):
         previo = self.registro
         det = detectar_placa(frame, self.datos, preferido=self._metodo_placa)
         estricto = origen == "inicio" and previo is not None and previo.origen != "rect"
-        if det is not None and (det.confianza == "alta" or not estricto):
+        dudosa = det is not None and det.dudosa(self.datos)
+        if det is not None and not dudosa and (det.confianza == "alta" or not estricto):
             self._metodo_placa = det.metodo
             nuevo = det.registro(self.datos)
             extra = {}
@@ -3035,7 +3321,7 @@ class MotorVision(threading.Thread):
                 self._emitir("placa", self._info_placa(True, "qr", None, w, h, desplazamiento_mm=despl,
                                                        giro_qr_grados=giro, motivo_original=origen))
                 return True
-        self._emitir("placa", self._info_placa(False, origen, det, w, h,
+        self._emitir("placa", self._info_placa(False, origen, det, w, h, dudosa=dudosa,
                                                guardada_otra_camara=self._guardada_dudosa(w, h)))
         return False
 
@@ -3175,7 +3461,8 @@ class MotorVision(threading.Thread):
         elem = self.superposicion.por_id.get(ident) if ident else None
         visible = elem["corto"] if elem else None
         dedos = dedos_px(puntos, w, h)[:2] if puntos is not None else None
-        self.superposicion.dibujar(frame, ident, dedos, bool(getattr(sel, "pinza", False)), visible)
+        self.superposicion.dibujar(frame, ident, dedos, bool(getattr(sel, "pinza", False)), visible,
+                                  getattr(self.interaccion, "activacion", "pinza"))
 
         r = self.medidor.contar(self.captura.n if self.captura else 0, self.detector.ms_ultimo)
         if r and self.cfg.get("depurar_vision", True):

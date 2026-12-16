@@ -207,6 +207,10 @@ CONFIG_DEFECTO = {
     "exposicion_min": -12,             # límites de la exposición (DirectShow: 2^valor s; -12 ≈ 1/4000 s)
     "exposicion_max": -5,              # -5 ≈ 1/32 s: lo más largo que cabe a 30 fps; si aun así bajan
                                        # los fps, el programa aprende un tope menor y vuelve atrás
+    "qr_relieve": True,                # leer también códigos en relieve sin contraste (qr_relieve.py)
+    "qr_busca_exposicion": True,       # si el código no se lee en 4 s, probar otras exposiciones
+    "luz_extra": True,                 # con muy poca luz, dejar entrar más aunque la cámara baje a 15 fps
+    "exposicion_max_extra": -4,        # hasta dónde (-4 ≈ 1/16 s: el doble de luz que -5)
     "luz_objetivo": 120,               # gris medio buscado en la placa (0-255)
     "luz_correccion": 1.0,             # fuerza del brillo/contraste por software (0 = nada, 1 = todo)
     "luz_ganancia_max": 2.2,           # cuánto puede estirar el contraste como máximo (más = más ruido)
@@ -246,6 +250,7 @@ CONFIG_DEFECTO = {
     # gracia y de estabilidad... Los valores y su explicación están en interaccion.DEFECTO.
     # (Los radios en px y 'distancia_pinza' de arriba solo se usan con el formato clásico.)
     **DEFECTO_INTERACCION,
+    "activacion": "tecla",             # cómo se pide la lectura: tecla (Espacio) | quieto | pinza. M la cambia
 }
 
 TIMEOUT_DESCARGA = 15                  # segundos
@@ -1642,7 +1647,7 @@ class Explorador(Interaccion):
         actual = self._superposicion.por_id.get(sel.elemento_id) if sel.elemento_id else None
         visible = actual["corto"] if actual is not None else None
         dedos = dedos_px(puntos, w, h)[:2] if puntos is not None else None
-        self._superposicion.dibujar(frame, sel.elemento_id, dedos, sel.pinza, visible)
+        self._superposicion.dibujar(frame, sel.elemento_id, dedos, sel.pinza, visible, self.activacion)
         return frame, visible
 
 
@@ -1664,7 +1669,24 @@ INSTRUCCIONES = ("Bienvenido al explorador de gráficas con textura. "
                  "Cuando la gráfica esté cargada, Enter empieza. Escape retrocede. "
                  "F1 repite estas instrucciones.")
 
+# Modos de lectura, en el orden en que los recorre la tecla M.
+MODOS_LECTURA = {
+    "tecla": ("barra espaciadora", "Pon el índice sobre un elemento y pulsa la barra espaciadora para escucharlo."),
+    "quieto": ("dedo quieto", "Deja el índice quieto un momento sobre un elemento para escucharlo."),
+    "pinza": ("pinza", "Junta las puntas del índice y del dedo medio sobre un elemento para escucharlo, "
+                       "y sepáralas para silenciar."),
+}
+
+AYUDA_QR = ("Estás buscando el código QR de la gráfica. Coloca la placa en la bandeja, quieta, o acerca el código a "
+            "la cámara. Si tarda, el programa prueba solo con más y con menos luz. "
+            "L: activar o desactivar la luz automática. O: cambiar la orientación de la imagen. "
+            "Más y menos: agrandar o reducir el video. F4: escuchar los botones. "
+            "F9: activar o silenciar la voz de la interfaz. Escape: volver al inicio. "
+            "Cuando el código esté leído, Enter empieza la exploración; ahí tendrás las teclas para leer con los dedos.")
+
 AYUDA_CAMARA = ("Teclas de la cámara. "
+                "Barra espaciadora: leer lo que toca tu índice; otra vez mientras habla, callar. "
+                "M: cambiar el modo de lectura, entre barra espaciadora, dedo quieto y pinza. "
                 "F4: escuchar los botones de la parte inferior y cuál está seleccionado. "
                 "Flechas: moverte entre esos botones; Inicio y Fin: el primero y el último. "
                 "Enter: activar el botón seleccionado, o empezar la exploración cuando esté disponible. "
@@ -1673,9 +1695,8 @@ AYUDA_CAMARA = ("Teclas de la cámara. "
                 "O: cambiar la orientación de la imagen, si la cámara la muestra girada o en espejo. "
                 "L: activar o desactivar el ajuste automático de luz. "
                 "Más y menos: agrandar o reducir el video. "
-                "Para escuchar la gráfica, junta las puntas del índice y del dedo medio sobre un elemento; "
-                "un instante con los dedos separados no corta el audio, y al separarlos del todo se calla. "
-                "Si sigues una curva y llegas a un cruce, se sigue la misma curva y se avisa con qué serie se cruza. "
+                "Con la pinza, un instante con los dedos separados no corta el audio, y al separarlos del "
+                "todo se calla. Si sigues una curva y llegas a un cruce, se sigue la misma curva y se avisa con qué serie se cruza. "
                 "Escape: retroceder; si estás calibrando cancela, y si no, vuelve al inicio y apaga la cámara. "
                 "F9: activar o silenciar la voz de la interfaz.")
 
@@ -1726,6 +1747,7 @@ class App(tk.Tk):
         self.bind_all("<F4>", lambda e: self._leer_botones())
         self.bind_all("<Escape>", self._escape)
         self.bind_all("<Key>", self._tecla)
+        self.bind_all("<KeyRelease-space>", self._espacio_soltado)
         self.notebook.bind("<<NotebookTabChanged>>", self._pestana_cambiada)
 
         self.after(30, self._bucle)
@@ -1796,6 +1818,7 @@ class App(tk.Tk):
                       relief="raised", bd=4, padx=16, pady=12, takefocus=1, **kw)
         b.bind("<Return>", lambda e: (self._pulsar(b), "break")[1])
         b.bind("<KP_Enter>", lambda e: (self._pulsar(b), "break")[1])
+        b.bind("<space>", lambda e: self._espacio_en_boton(b))
         b.bind("<FocusIn>", lambda e: self._anunciar_foco(aviso, b))
         return b
 
@@ -1913,22 +1936,61 @@ class App(tk.Tk):
 
         self.btn_comenzar = self._boton(barra, "Empezar exploración", self._comenzar_exploracion,
                                         "Botón empezar exploración. La gráfica está cargada. Pulsa Enter.", state="disabled")
-        self.btn_comenzar.pack(side="left", padx=4)
         self.btn_repetir = self._boton(barra, "Repetir descripción (R)", self._repetir_descripcion,
                                        "Botón repetir descripción de la gráfica.")
-        self.btn_repetir.pack(side="left", padx=4)
+        self.btn_modo = self._boton(barra, "Modo de lectura (M)", self._siguiente_modo_lectura,
+                                    "Botón modo de lectura. Cambia entre barra espaciadora, dedo quieto y pinza.")
         self.btn_autodet = self._boton(barra, "Autodetectar placa (A)", self._autodetectar,
                                        "Botón autodetectar la placa en la imagen.")
-        self.btn_autodet.pack(side="left", padx=4)
         self.btn_calibrar = self._boton(barra, "Calibrar (C)", self._alternar_calibracion,
                                         "Botón calibrar la placa con cuatro clics. Requiere ayuda de una persona vidente.")
-        self.btn_calibrar.pack(side="left", padx=4)
+        self.btn_luz = self._boton(barra, "Luz automática (L)", self._alternar_luz,
+                                   "Botón luz automática. Ajusta la cámara a la luz de la sala. "
+                                   "Enter la activa o la desactiva.")
+        self.btn_ayuda = self._boton(barra, "Ayuda (F1)", self._leer_instrucciones,
+                                     "Botón ayuda. Dice todas las teclas de esta pantalla.")
         self.btn_orientacion = self._boton(barra, "Orientación (O)", self._siguiente_orientacion,
                                            "Botón orientación. Gira o pone en espejo la imagen de la cámara.")
-        self.btn_orientacion.pack(side="left", padx=4)
         self.btn_volver = self._boton(barra, "Volver (Esc)", self._volver_inicio,
                                       "Botón volver al inicio y apagar la cámara.")
-        self.btn_volver.pack(side="left", padx=4)
+        self._barra = barra
+        barra.bind("<Configure>", self._acomodar_barra)
+        self._acomodar_barra()
+
+    @property
+    def fase(self):
+        return getattr(self, "_fase", "inicio")
+
+    @fase.setter
+    def fase(self, valor):
+        """Cada etapa de la cámara tiene sus botones: al cambiar de etapa se vuelven a colocar."""
+        cambio = valor != getattr(self, "_fase", None)
+        self._fase = valor
+        if cambio and hasattr(self, "_barra"):
+            self._acomodar_barra()
+
+    def _acomodar_barra(self, _e=None):
+        """Solo los botones que sirven en esta etapa, en las filas que hagan falta: un botón que no cabe
+        en la pantalla tampoco podría recibir el foco."""
+        ancho = max(self._barra.winfo_width(), 600)
+        fila, col, usado = 0, 0, 0
+        visibles = [b for b, _n, _t in self._botones_camara()]
+        foco = self.focus_get() if self.motor is not None else None
+        for b in (self.btn_comenzar, self.btn_repetir, self.btn_modo, self.btn_autodet, self.btn_calibrar,
+                  self.btn_luz, self.btn_orientacion, self.btn_ayuda, self.btn_volver):
+            if b not in visibles:
+                b.grid_forget()
+                if b is foco:
+                    self._dar_foco(visibles[0])
+        self.btn_luz.configure(text="Luz automática: " + ("sí" if self.cfg.get("autoajuste_luz", True) else "no") + " (L)")
+        self.btn_modo.configure(text="Lectura: " + MODOS_LECTURA.get(self.cfg.get("activacion"),
+                                                                     MODOS_LECTURA["tecla"])[0] + " (M)")
+        for b in visibles:
+            w = b.winfo_reqwidth() + 8
+            if col and usado + w > ancho:
+                fila, col, usado = fila + 1, 0, 0
+            b.grid(row=fila, column=0, sticky="w", padx=(usado + 4, 0), pady=2)
+            col, usado = col + 1, usado + w
 
     # ---------- tamaño del video ----------
     def _ajustar_vista(self, _e=None):
@@ -1980,7 +2042,8 @@ class App(tk.Tk):
                            "para encenderla o F1 para escuchar las instrucciones.", interrumpir=True, esencial=True)
 
     def _leer_instrucciones(self, explicito=True):
-        texto = INSTRUCCIONES if self.notebook.index("current") == 0 else AYUDA_CAMARA
+        texto = (INSTRUCCIONES if self.notebook.index("current") == 0 else
+                 AYUDA_CAMARA if self.fase == "explorando" else AYUDA_QR)
         self.voz.decir(texto, interrumpir=True, esencial=explicito)
 
     def _alternar_voz(self):
@@ -2032,15 +2095,28 @@ class App(tk.Tk):
         if hasattr(self, "btn_empezar") and self.var_enlace.get().strip() != self._enlace_validado:
             self.btn_empezar.configure(state="disabled")
 
+    def _botones_camara(self):
+        """Los de la etapa actual: mientras se busca el QR no están los de explorar con los dedos."""
+        luz = "activada" if self.cfg.get("autoajuste_luz", True) else "desactivada"
+        comunes = [(self.btn_luz, f"Luz automática, {luz}", "L"),
+                   (self.btn_orientacion, "Orientación de la cámara", "O"),
+                   (self.btn_ayuda, "Ayuda con todas las teclas", "F1"),
+                   (self.btn_volver, "Volver al inicio", "Escape")]
+        if self.fase == "qr_listo":
+            return [(self.btn_comenzar, "Empezar exploración", "Enter"),
+                    (self.btn_repetir, "Repetir descripción", "R")] + comunes
+        if self.fase == "explorando":
+            modo = MODOS_LECTURA.get(self.cfg.get("activacion"), MODOS_LECTURA["tecla"])[0]
+            return [(self.btn_repetir, "Repetir descripción", "R"),
+                    (self.btn_modo, f"Modo de lectura, {modo}", "M"),
+                    (self.btn_autodet, "Autodetectar placa", "A"),
+                    (self.btn_calibrar, "Calibrar placa", "C")] + comunes
+        return comunes
+
     def _lista_botones(self):
         """[(botón, nombre hablado, tecla)] de la pestaña actual, en orden de izquierda a derecha."""
         if self.notebook.index("current") == 1:
-            return [(self.btn_comenzar, "Empezar exploración", "Enter"),
-                    (self.btn_repetir, "Repetir descripción", "R"),
-                    (self.btn_autodet, "Autodetectar placa", "A"),
-                    (self.btn_calibrar, "Calibrar placa", "C"),
-                    (self.btn_orientacion, "Orientación de la cámara", "O"),
-                    (self.btn_volver, "Volver al inicio", "Escape")]
+            return self._botones_camara()
         lista = [(self.btn_enlace, "Pegar enlace de la gráfica", "F2")]
         if self.panel_enlace.winfo_ismapped():
             lista += [(self.btn_pegar, "Pegar del portapapeles", None),
@@ -2348,6 +2424,7 @@ class App(tk.Tk):
             self.motor.set_datos(self.datos)
         self.motor.start()
         self.fase = "qr" if modo == "qr" else "explorando"
+        self._acomodar_barra()
         self.btn_comenzar.configure(state="disabled")
         self.lbl_elem.configure(text="")
         self.video.configure(image="", text="Abriendo cámara…")
@@ -2366,10 +2443,9 @@ class App(tk.Tk):
         return Interaccion(self.voz, self.cfg, avisar)
 
     def _anunciar_inicio_exploracion(self):
-        self._mensaje("Exploración iniciada. Coloca la gráfica frente a la cámara. Junta las puntas del dedo "
-                      "medio y el índice sobre un punto, una curva, un eje, un texto o la leyenda para escuchar "
-                      "su información; "
-                      "sepáralas para silenciar. Pulsa F4 para escuchar los botones, y F1 para las teclas.")
+        _nombre, como = MODOS_LECTURA.get(self.cfg.get("activacion"), MODOS_LECTURA["tecla"])
+        self._mensaje(f"Exploración iniciada. Coloca la gráfica frente a la cámara. {como} "
+                      "M cambia el modo de lectura. Pulsa F4 para escuchar los botones, y F1 para las teclas.")
         if self.datos is not None:                  # se dice a continuación, sin cortar lo anterior
             self.voz.decir(self.datos.resumen(), esencial=True)
         self._dar_foco(self.btn_repetir)
@@ -2409,6 +2485,48 @@ class App(tk.Tk):
         self.btn_comenzar.configure(state="disabled")
         self._anunciar_inicio_exploracion()
 
+    # ---------- lectura: Espacio y modos ----------
+    def _leer_con_espacio(self):
+        """Espacio en la pestaña Cámara. Con la tecla mantenida, Windows la repite (soltar y pulsar
+        falsos en otros sistemas): solo cuenta la primera."""
+        ahora = time.monotonic()
+        repetida = getattr(self, "_espacio_abajo", False) and ahora - getattr(self, "_t_espacio", 0.0) < 1.0
+        self._espacio_abajo, self._t_espacio = True, ahora
+        if repetida:
+            return
+        if self.motor is None or self.fase != "explorando" or not self.motor.pedir_lectura():
+            self.voz.decir("La lectura empieza cuando la exploración esté lista.", interrumpir=True, esencial=True)
+
+    def _espacio_soltado(self, _e=None):
+        self._espacio_abajo = False
+
+    def _espacio_en_boton(self, b):
+        """En la pestaña Cámara, Espacio siempre lee la gráfica, esté donde esté el foco (los botones
+        se activan con Enter). En Bienvenida activa el botón, como Enter."""
+        if self.notebook.index("current") == 1:
+            self._leer_con_espacio()
+        else:
+            self._pulsar(b)
+        return "break"
+
+    def _siguiente_modo_lectura(self):
+        """Tecla M: barra espaciadora → dedo quieto → pinza. Queda guardado."""
+        if self.fase != "explorando":
+            self.voz.decir("El modo de lectura se elige durante la exploración, después de leer el código.",
+                           interrumpir=True, esencial=True)
+            return
+        orden = list(MODOS_LECTURA)
+        actual = self.cfg.get("activacion")
+        modo = orden[(orden.index(actual) + 1) % len(orden)] if actual in orden else orden[0]
+        self.cfg["activacion"] = modo
+        guardar_config(self.cfg)
+        if self.motor is not None:
+            self.motor.cambiar_activacion(modo)
+        self._acomodar_barra()
+        nombre, como = MODOS_LECTURA[modo]
+        self._mensaje(f"Modo de lectura: {nombre}. {como}", hablar=False)
+        self.voz.decir(f"Modo de lectura: {nombre}. {como}", interrumpir=True, esencial=True)
+
     def _repetir_descripcion(self):
         if self.datos is not None:
             self.voz.decir(self.datos.resumen(), interrumpir=True, esencial=True)
@@ -2433,6 +2551,7 @@ class App(tk.Tk):
         guardar_config(self.cfg)
         if self.motor is not None:
             self.motor.set_autoajuste_luz(activo)
+        self._acomodar_barra()
         self._mensaje("Ajuste automático de luz activado." if activo else
                       "Ajuste automático de luz desactivado. La cámara vuelve a su exposición de siempre.")
 
@@ -2499,7 +2618,12 @@ class App(tk.Tk):
             return "break"
         if self.notebook.index("current") != 1 or isinstance(e.widget, tk.Entry):
             return
-        if k == "r":
+        if k == "space":
+            self._leer_con_espacio()
+            return "break"
+        if k == "m":
+            self._siguiente_modo_lectura()
+        elif k == "r":
             self._repetir_descripcion()
         elif k == "c":
             self._alternar_calibracion()
@@ -2610,7 +2734,11 @@ class App(tk.Tk):
         de la placa, de la calibración con clics o de la corrección con el QR."""
         origen = info["origen"]
         if not info["ok"]:
-            if origen == "autodeteccion":
+            if origen == "autodeteccion" and info.get("dudosa"):
+                self._mensaje("La placa se confunde con algo claro o un reflejo que llega al borde de la imagen; "
+                              "sigo con la calibración anterior. Aleja la placa de ese borde o tapa el reflejo con "
+                              "algo oscuro y pulsa A otra vez, o usa calibrar con ayuda.", "error")
+            elif origen == "autodeteccion":
                 self._mensaje("No pude detectar la placa. Comprueba que se vea entera y sin la mano encima, "
                               "mejora la iluminación, o usa calibrar con ayuda.", "error")
             elif origen == "inicio" and info.get("guardada_otra_camara"):

@@ -110,10 +110,21 @@ class App:
     """Lo justo de eg.App para probar sus métodos de teclado sin crear la ventana."""
     anuncios = []
     _lista_botones = eg.App._lista_botones
+    _botones_camara = eg.App._botones_camara
     _lista_flechas = eg.App._lista_flechas
     _mover_foco_botones = eg.App._mover_foco_botones
     _tecla = eg.App._tecla
     _pulsar = eg.App._pulsar
+    _leer_con_espacio = eg.App._leer_con_espacio
+    _espacio_soltado = eg.App._espacio_soltado
+    _espacio_en_boton = eg.App._espacio_en_boton
+    _siguiente_modo_lectura = eg.App._siguiente_modo_lectura
+
+    def _acomodar_barra(self):
+        pass
+
+    def _mensaje(self, texto, tipo="info", hablar=True, interrumpir=True):
+        pass
 
     def __init__(self):
         n = BotonFalso
@@ -124,6 +135,8 @@ class App:
         self.btn_comenzar = n("comenzar", "disabled")
         self.btn_repetir, self.btn_autodet, self.btn_calibrar = n("repetir"), n("autodet"), n("calibrar")
         self.btn_orientacion, self.btn_volver = n("orientacion"), n("volver")
+        self.btn_modo, self.btn_luz, self.btn_ayuda = n("modo"), n("luz"), n("ayuda")
+        self.motor, self.fase, self.cfg = None, "explorando", {"activacion": "tecla"}
         self.entrada = EntradaFalsa()
         self.panel_enlace, self.panel_celular = Panel(), Panel()
         self.notebook = Pestanas()
@@ -191,16 +204,67 @@ def probar_flechas():
     app.notebook.i = 1
     _Foco.actual = app.btn_repetir
     tecla(app, "Down")
-    comprobar("en la pestaña Cámara ↓ también avanza", _Foco.actual is app.btn_autodet)
+    comprobar("en la pestaña Cámara ↓ también avanza", _Foco.actual is app.btn_modo)
     tecla(app, "Up")
     tecla(app, "Up")
     comprobar("y ↑ retrocede (Empezar exploración no disponible: se salta)", _Foco.actual is app.btn_volver,
               repr(_Foco.actual))
+    app.fase = "qr"
+    nombres = [b.nombre for b, _n, _t in app._lista_botones()]
+    comprobar("mientras se busca el QR no están los botones de explorar, y sí el de la luz",
+              nombres == ["luz", "orientacion", "ayuda", "volver"], str(nombres))
+    modo = app.cfg["activacion"]
+    tecla(app, "m")
+    comprobar("M antes de leer el QR no cambia nada y lo explica", app.cfg["activacion"] == modo
+              and "después de leer el código" in app.voz.dichos[-1])
+    app.fase = "qr_listo"
     app.btn_comenzar.estado = "normal"
     tecla(app, "Home")
     comprobar("disponible ya, Inicio lo alcanza", _Foco.actual is app.btn_comenzar)
     tecla(app, "r")
     comprobar("las letras de la cámara no se confunden con las flechas", _Foco.actual is app.btn_comenzar)
+
+    # Espacio y M (6.2)
+    app.fase = "explorando"
+    comprobar("explorando, están el modo de lectura y la luz, y no Empezar",
+              [b.nombre for b, _n, _t in app._lista_botones()] ==
+              ["repetir", "modo", "autodet", "calibrar", "luz", "orientacion", "ayuda", "volver"])
+    class MotorFalso:
+        lecturas, modos, listo = 0, [], True
+
+        def pedir_lectura(self):
+            self.lecturas += self.listo
+            return self.listo
+
+        def cambiar_activacion(self, modo):
+            self.modos.append(modo)
+    app.motor = m = MotorFalso()
+    antes = app.btn_repetir.pulsado
+    app._espacio_en_boton(app.btn_repetir)
+    comprobar("Espacio en la cámara lee la gráfica y no activa el botón enfocado",
+              m.lecturas == 1 and app.btn_repetir.pulsado == antes)
+    for _ in range(20):
+        tecla(app, "space")
+    comprobar("Espacio mantenido cuenta una sola vez", m.lecturas == 1, str(m.lecturas))
+    app._espacio_soltado()
+    tecla(app, "space")
+    comprobar("al soltarlo y pulsar de nuevo, vuelve a leer", m.lecturas == 2, str(m.lecturas))
+    app._espacio_soltado()
+    m.listo = False
+    tecla(app, "space")
+    comprobar("si la exploración aún no está lista, lo dice", "esté lista" in app.voz.dichos[-1])
+    guardar, eg.guardar_config = eg.guardar_config, lambda cfg: None
+    try:
+        for _ in range(3):
+            tecla(app, "m")
+    finally:
+        eg.guardar_config = guardar
+    comprobar("M recorre los tres modos y los dice", m.modos == ["quieto", "pinza", "tecla"]
+              and "barra espaciadora" in app.voz.dichos[-1], str(m.modos))
+    app.notebook.i = 0
+    antes = app.btn_qr.pulsado
+    app._espacio_en_boton(app.btn_qr)
+    comprobar("en Bienvenida, Espacio activa el botón como Enter", app.btn_qr.pulsado == antes + 1)
 
 
 # ------------------------------------------------------------------ JAWS simulado
